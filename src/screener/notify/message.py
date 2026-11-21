@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from screener.formatting import format_number
-from screener.models import FactorSnapshot, Hit, ScanReport, Side, SnapshotRead, SnapshotStatus
+from screener.models import FactorSnapshot, Hit, IndexState, ScanReport, Side, SnapshotRead, SnapshotStatus
 
 _ELLIPSIS = "…"
 
@@ -72,7 +72,7 @@ class Section:
 
 def _sections(report: ScanReport, industries: Mapping[str, tuple[str, ...]]) -> list[Section]:
     snapshot = _usable(report.factor)
-    sections = [Section(head=(_header(report), ""))]
+    sections = [Section(head=(_header(report), *_index_lines(report), ""))]
     for side in Side:
         side_hits = tuple(hit for hit in report.hits if hit.side is side)
         side_line = f"━━ {side.label} ━━"
@@ -106,8 +106,54 @@ def _footer(report: ScanReport) -> list[str]:
     if report.not_evaluated:
         reason = "當日沒有日 K（無成交或資料未更新）" if report.is_replay else "今日無成交或無報價"
         lines.append(f"⚠️ {len(report.not_evaluated)} 檔{reason}，未評估：{'、'.join(report.not_evaluated)}")
+    lines += _index_footer(report)
     if (factor := _factor_footer(report)) is not None:
         lines.append(factor)
+    return lines
+
+
+def _index_lines(report: ScanReport) -> list[str]:
+    """標題下方的大盤指數（14.3），每個指數一行，例「加權 36,033.29 ▼6.23%｜空頭｜月線之下 15.7%｜三線空排」。"""
+    if report.market is None:
+        return []
+    return ["｜".join(field for field in (_index_quote(state), state.trend.label, _ma_gap(state.ma_gap_pct),
+                                          _ALIGNMENT_LABELS.get(state.alignment, "")) if field)
+            for state in report.market.states]
+
+
+_ALIGNMENT_LABELS = {"bull": "三線多排", "bear": "三線空排"}
+
+
+def _index_quote(state: IndexState) -> str:
+    text = f"{state.index.name} {state.value:,.2f}"
+    if state.change_pct is not None:
+        rounded = round(state.change_pct, 2)
+        text += f" ▲{rounded:.2f}%" if rounded > 0 else f" ▼{-rounded:.2f}%" if rounded < 0 else " 0.00%"
+    return text
+
+
+def _ma_gap(gap: float | None) -> str:
+    """相對月線：取到小數一位；剛好相等時為「月線上」；算不出月線時不顯示。"""
+    if gap is None:
+        return ""
+    if gap == 0:
+        return "月線上"
+    return f"月線之{'上' if gap > 0 else '下'} {abs(gap):.1f}%"
+
+
+def _index_footer(report: ScanReport) -> list[str]:
+    """拿不到的指數不顯示，底部提醒（14.3）。"""
+    market = report.market
+    if market is None:
+        return []
+    if market.failed:
+        return ["⚠️ 大盤指數抓取失敗，未顯示"]
+    lines = []
+    if market.missing:
+        reason = "當日沒有日 K" if report.is_replay else "沒有今天的報價"
+        lines.append(f"⚠️ 大盤指數{reason}，未顯示：{'、'.join(market.missing)}")
+    if market.mismatch:
+        lines.append(f"⚠️ 大盤指數昨收不一致（資料未更新）：{'、'.join(market.mismatch)}")
     return lines
 
 

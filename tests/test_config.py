@@ -220,6 +220,31 @@ def test_missing_factor_snapshot_setting_is_rejected(config_dir: Path) -> None:
         load_config(config_dir)
 
 
+def test_market_index_settings_are_loaded(config_dir: Path) -> None:
+    settings = load_config(config_dir).settings.market_index
+
+    assert (settings.ma, settings.alignment_mas) == (20, (5, 10, 20))
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda d: d.pop("market_index"), "缺少必要欄位 `market_index`"),
+        (lambda d: d["market_index"].update(ma=0), "market_index > ma：必須大於 0"),
+        (lambda d: d["market_index"].update(alignment_mas=[20, 10, 5]), "market_index > alignment_mas"),
+        (lambda d: d["market_index"].update(alignment_mas=[5]), "market_index > alignment_mas"),
+        (lambda d: d["market_index"].update(alignment_mas=[5, True]), "market_index > alignment_mas"),
+        (lambda d: d["market_index"].update(colors=1), "未知的欄位 `colors`"),
+    ],
+    ids=["missing", "zero-ma", "descending", "single", "bool", "unknown"],
+)
+def test_invalid_market_index_settings_are_rejected(config_dir: Path, edit, message: str) -> None:
+    edit_yaml(config_dir / "settings.yaml", edit)
+
+    with pytest.raises(ConfigError, match=message):
+        load_config(config_dir)
+
+
 def test_unknown_setting_is_rejected(config_dir: Path) -> None:
     edit_yaml(config_dir / "settings.yaml", lambda d: d["mis"].update(batchsize=10))
 

@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
 
-from screener.models import (CorporateAction, DailyBar, DividendEvent, DividendResult, Listing, Quote, ScanRun,
-                             SignalRecord, StockInfo)
+from screener.models import (CorporateAction, DailyBar, DividendEvent, DividendResult, IndexBar, IndexQuote,
+                             IndexSnapshot, Listing, MarketIndex, Quote, ScanRun, SignalRecord, StockInfo)
 
 
 class DataSourceError(Exception):
@@ -25,6 +25,18 @@ class DailyPriceSource(Protocol):
 class QuoteSource(Protocol):
     def fetch_quotes(self, stocks: Sequence[StockInfo]) -> dict[str, Quote]:
         """取得即時報價，key 為代號；查無報價的股票不在結果中。"""
+        ...
+
+
+class IndexPriceSource(Protocol):
+    def fetch_index_prices(self, code: str, start: date, end: date) -> list[IndexBar]:
+        """大盤指數 start 到 end（含）的日 K（PROJECT_PLAN.md 14.3）。"""
+        ...
+
+
+class IndexQuoteSource(Protocol):
+    def fetch_index_quotes(self, indices: Sequence[MarketIndex]) -> dict[str, IndexQuote]:
+        """大盤指數的即時報價，key 為 MarketIndex.code；查無報價的指數不在結果中。"""
         ...
 
 
@@ -115,8 +127,9 @@ class EventStore(Protocol):
 class ScanStore(Protocol):
     """盤中掃描的紀錄：執行紀錄、訊號與報價快照（RESEARCH_PLAN.md 4.1）。由 scan 寫入，研究只讀取。"""
 
-    def record_scan(self, run: ScanRun, signals: Sequence[SignalRecord], quotes: Sequence[Quote]) -> int:
-        """在同一個交易內寫入一次掃描的全部紀錄，回傳執行紀錄的 id。"""
+    def record_scan(self, run: ScanRun, signals: Sequence[SignalRecord], quotes: Sequence[Quote],
+                    indices: Sequence[IndexSnapshot] = ()) -> int:
+        """在同一個交易內寫入一次掃描的全部紀錄（含大盤指數，14.3），回傳執行紀錄的 id。"""
         ...
 
     def get_scan_runs(self, start: date, end: date) -> list[ScanRun]:
@@ -128,4 +141,24 @@ class ScanStore(Protocol):
 
     def get_snapshot(self, run_id: int) -> dict[str, Quote]:
         """該次掃描的報價快照，key 為代號；不含原始資料列（另存壓縮檔）。"""
+        ...
+
+    def get_index_snapshot(self, run_id: int) -> dict[str, IndexSnapshot]:
+        """該次掃描的大盤指數，key 為 MarketIndex.code。"""
+        ...
+
+
+class IndexStore(Protocol):
+    """大盤指數的日 K（PROJECT_PLAN.md 14.3）。與個股的 daily_prices 分開：rt-backfill 會查 daily_prices 的
+    全部代號（REALTIME_PLAN.md 7.2）。"""
+
+    def latest_index_date(self, code: str) -> date | None:
+        ...
+
+    def upsert_index_bars(self, bars: Sequence[IndexBar]) -> int:
+        """同一個指數同一天已存在時覆寫；回傳寫入筆數。"""
+        ...
+
+    def get_index_bars(self, code: str) -> list[IndexBar]:
+        """依日期由舊到新排列。"""
         ...

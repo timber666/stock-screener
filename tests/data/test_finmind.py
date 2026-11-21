@@ -9,7 +9,7 @@ from conftest import FakeResponse, FakeSession, FakeTime
 from screener.config import FinMindSettings
 from screener.data.base import DataSourceError
 from screener.data.finmind import API_URL, FinMindClient
-from screener.models import ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult
+from screener.models import ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult, IndexBar
 
 SETTINGS = FinMindSettings(timeout_sec=30, retry=2, retry_backoff_sec=5, request_interval_sec=1)
 LOOKAHEAD_DAYS = 30                 # research.yaml 的 events.dividend_lookahead_days
@@ -298,3 +298,24 @@ def test_action_without_positive_prices_is_skipped(caplog: pytest.LogCaptureFixt
         assert make_client(FakeSession(ok(split))).fetch_splits(date(2025, 1, 1), date(2025, 12, 31)) == []
 
     assert "前後價格不是正數" in caplog.text
+
+
+# --- 大盤指數（PROJECT_PLAN.md 14.3）------------------------------------------
+
+def test_index_prices_use_the_price_dataset_with_the_index_id() -> None:
+    # 欄位與數值取自 2026-11-21 的實際回應（TAIEX 2026-11-20）
+    session = FakeSession(ok(row("2026-11-20", "TAIEX", Trading_Volume=17086212904, open=37646.13, max=37646.13,
+                                 min=35738.68, close=36033.29),
+                             row("2026-11-19", "TAIEX", open=0.0, max=0.0, min=0.0, close=0.0)))
+
+    bars = make_client(session).fetch_index_prices("TAIEX", START, END)
+
+    assert session.calls[0]["params"]["dataset"] == "TaiwanStockPrice"
+    assert session.calls[0]["params"]["data_id"] == "TAIEX"
+    assert bars == [IndexBar(code="TAIEX", date=date(2026, 11, 20), open=37646.13, high=37646.13, low=35738.68,
+                             close=36033.29)]                     # 價格不是正數的資料列略過
+
+
+def test_index_row_of_another_id_is_rejected() -> None:
+    with pytest.raises(DataSourceError, match="TPEx 的資料列格式不符"):
+        make_client(FakeSession(ok(row(stock_id="TAIEX")))).fetch_index_prices("TPEx", START, END)

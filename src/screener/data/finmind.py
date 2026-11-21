@@ -1,4 +1,4 @@
-"""FinMind 台股資料，實作 DailyPriceSource（PROJECT_PLAN.md 8.1）與 EventSource（14.2）。
+"""FinMind 台股資料，實作 DailyPriceSource（PROJECT_PLAN.md 8.1）、IndexPriceSource（14.3）與 EventSource（14.2）。
 
 已實測確認的 API 行為：
 - 成交量 Trading_Volume 單位為股，與證交所「個股日成交資訊」相同（含一般、零股、盤後定價、鉅額交易）。
@@ -21,7 +21,7 @@ import requests
 from screener.config import FinMindSettings
 from screener.data.base import DataSourceError
 from screener.http import HttpClient, RetryableError
-from screener.models import ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult
+from screener.models import ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult, IndexBar
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,13 @@ class FinMindClient:
     def fetch_daily_prices(self, code: str, start: date, end: date) -> list[DailyBar]:
         rows = self._get(PRICE_DATASET, code, start, end)
         bars = [_parse_price(code, row) for row in rows]
+        return [bar for bar in bars if bar is not None]
+
+    def fetch_index_prices(self, code: str, start: date, end: date) -> list[IndexBar]:
+        """大盤指數的日 K：同一個資料集，data_id 為 TAIEX、TPEx（PROJECT_PLAN.md 14.3，2026-11-21 實測）。
+        成交量的單位與個股不同，不取。價格不是正數的資料列略過。"""
+        rows = self._get(PRICE_DATASET, code, start, end)
+        bars = [_parse_index_price(code, row) for row in rows]
         return [bar for bar in bars if bar is not None]
 
     def fetch_dividends(self, code: str, start: date, end: date) -> list[DividendEvent]:
@@ -172,6 +179,17 @@ def _parse_price(code: str, row: Any) -> DailyBar | None:
         logger.info("FinMind %s %s 沒有整股成交（價格為 0），略過", code, bar.date)
         return None
     if min(prices) <= 0:
+        logger.warning("FinMind %s %s 的價格不是正數，略過：%r", code, bar.date, row)
+        return None
+    return bar
+
+
+def _parse_index_price(code: str, row: Any) -> IndexBar | None:
+    with _row_errors(code, row):
+        _check_code(code, row)
+        bar = IndexBar(code=code, date=date.fromisoformat(row["date"]), open=float(row["open"]),
+                       high=float(row["max"]), low=float(row["min"]), close=float(row["close"]))
+    if min(bar.open, bar.high, bar.low, bar.close) <= 0:
         logger.warning("FinMind %s %s 的價格不是正數，略過：%r", code, bar.date, row)
         return None
     return bar

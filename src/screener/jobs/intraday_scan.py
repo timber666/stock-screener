@@ -7,6 +7,9 @@
 --dry-run 與回放不寫入。
 
 盤中模式另讀研究端產生的營收年增快照，只用於顯示（D57、D58）；讀不到或過期時不顯示、推播照常，回放不讀。
+
+標題下方顯示加權、櫃買指數（14.3、D60），同樣只用於顯示：盤中另外查 MIS、接在 index_prices 的日 K 之後，
+回放用 index_prices 當日的收盤 K 棒；拿不到時底部提醒，推播照常。
 """
 
 import gzip
@@ -22,14 +25,16 @@ from typing import TextIO
 
 from screener.analysis.context import bars_to_frame, build_context
 from screener.analysis.market import limit_prices
+from screener.analysis.market_index import index_state
 from screener.analysis.numeric import normalize
-from screener.config import AppConfig, MisSettings, TrendConfig, rules_fingerprint
-from screener.data.base import DataSourceError, PriceStore, QuoteSource
+from screener.config import AppConfig, MarketIndexSettings, MisSettings, TrendConfig, rules_fingerprint
+from screener.data.base import DataSourceError, IndexQuoteSource, IndexStore, PriceStore, QuoteSource
 from screener.data.factor_snapshot import read_snapshot
 from screener.data.mis import MisClient
 from screener.engine import Engine
 from screener.jobs import JobFailed, open_existing_store
-from screener.models import (DailyBar, Hit, PriceSubstitute, Quote, ScanReport, ScanRun, Side, SignalRecord,
+from screener.models import (MARKET_INDICES, DailyBar, Hit, IndexBar, IndexSnapshot, IndexState, MarketIndex,
+                             MarketReport, PriceSubstitute, Quote, ScanReport, ScanRun, Side, SignalRecord,
                              SnapshotRead, SnapshotStatus, StockContext, StockInfo)
 from screener.notify.base import Notifier, NotifyError
 from screener.notify.discord import MESSAGE_LIMIT
@@ -49,13 +54,16 @@ def run(config: AppConfig, *, replay: date | None, notifier: Notifier | None, ou
     stocks, trend_config = config.watchlist.stocks, config.rules.trend
     now = now or datetime.now()
     with open_existing_store(config.settings.db_path) as store:
+        source = None
         if replay is not None:
             report = replay_scan(stocks, store=store, engine=engine, trend_config=trend_config, day=replay)
         else:
-            report = intraday_scan(stocks, source=MisClient(config.settings.mis), store=store, engine=engine,
+            source = MisClient(config.settings.mis)
+            report = intraday_scan(stocks, source=source, store=store, engine=engine,
                                    trend_config=trend_config, settings=config.settings.mis, now=now)
-    if report is None:                          # 非交易日：直接結束，不推播
-        return
+        if report is None:                      # 非交易日：直接結束，不推播
+            return
+        report = replace(report, market=read_market(config, report, store=store, source=source))
     if not report.is_replay:                    # 快照是現在的資料，回放舊日期會錯（R42）
         report = replace(report, factor=read_factor_snapshot(config, report.day))
 
@@ -71,6 +79,87 @@ def run(config: AppConfig, *, replay: date | None, notifier: Notifier | None, ou
     logger.info("已推播 Discord：%d 則", len(messages))
     if not report.is_replay:
         record_scan(config, report, scanned_at=now)
+
+
+def read_market(config: AppConfig, report: ScanReport, *, store: IndexStore,
+                source: IndexQuoteSource | None) -> MarketReport:
+    """大盤指數（PROJECT_PLAN.md 14.3）：只用於顯示，任何錯誤都不會讓 scan 失敗，拿不到時訊息底部提醒。
+    盤中以 MIS 的報價合成暫定 K 棒（source 為 None 時視為抓取失敗），回放用資料庫當日的收盤 K 棒。"""
+    settings, trend_config = config.settings.market_index, config.rules.trend
+    try:
+        if report.is_replay:
+            return replay_market(MARKET_INDICES, store=store, trend_config=trend_config, settings=settings,
+                                 day=report.day)
+        if source is None:
+            return MarketReport(failed=True)
+        return intraday_market(MARKET_INDICES, source=source, store=store, trend_config=trend_config,
+                               settings=settings, today=report.day)
+    except Exception:                           # 防呆：預期的錯誤（MIS 請求失敗）已在 intraday_market 處理
+        logger.exception("大盤指數計算失敗，不顯示")
+        return MarketReport(failed=True)
+
+
+def intraday_market(
+    indices: Sequence[MarketIndex],
+    *,
+    source: IndexQuoteSource,
+    store: IndexStore,
+    trend_config: TrendConfig,
+    settings: MarketIndexSettings,
+    today: date,
+) -> MarketReport:
+    """指數另外一個 MIS 請求，在個股報價之後；交易日的判斷與個股的處理都不受影響。"""
+    try:
+        quotes = source.fetch_index_quotes(indices)
+    except DataSourceError as exc:
+        logger.warning("大盤指數抓取失敗，不顯示：%s", exc)
+        return MarketReport(failed=True)
+    states: list[IndexState] = []
+    missing: list[str] = []
+    mismatched: list[str] = []
+    for index in indices:
+        quote = quotes.get(index.code)
+        if quote is None or quote.date != today or quote.last is None:
+            logger.warning("%s指數沒有今天的報價，不顯示：%r", index.name, quote)
+            missing.append(index.name)
+            continue
+        history = [bar for bar in store.get_index_bars(index.code) if bar.date < today]
+        if quote.prev_close is not None and not (history and normalize(history[-1].close)
+                                                 == normalize(quote.prev_close)):
+            mismatched.append(index.name)
+            logger.warning("%s指數昨收不一致：MIS %s，資料庫 %s", index.name, quote.prev_close,
+                           f"{history[-1].date} 收盤 {history[-1].close}" if history else "沒有日 K")
+        last = quote.last
+        bar = IndexBar(index.code, today, open=quote.open or last, high=quote.high or last, low=quote.low or last,
+                       close=last)
+        state = index_state(index, [*history, bar], trend_config, settings,
+                            change_pct=_change_from_reference(last, quote.prev_close), quote=quote)
+        logger.info("%s指數 %s：%s，月線 %s，三線排列 %s", index.name, last, state.trend.label, state.ma_gap_pct,
+                    state.alignment)
+        states.append(state)
+    return MarketReport(states=tuple(states), missing=tuple(missing), mismatch=tuple(mismatched),
+                        quotes=tuple(quotes.values()))
+
+
+def replay_market(
+    indices: Sequence[MarketIndex],
+    *,
+    store: IndexStore,
+    trend_config: TrendConfig,
+    settings: MarketIndexSettings,
+    day: date,
+) -> MarketReport:
+    """以資料庫 day 的收盤 K 棒當作「今日」；當日沒有日 K 的指數不顯示。漲跌幅以前一日收盤計算。"""
+    states: list[IndexState] = []
+    missing: list[str] = []
+    for index in indices:
+        bars = [bar for bar in store.get_index_bars(index.code) if bar.date <= day]
+        if not bars or bars[-1].date != day:
+            missing.append(index.name)
+            continue
+        change = (bars[-1].close / bars[-2].close - 1) * 100 if len(bars) >= 2 else None
+        states.append(index_state(index, bars, trend_config, settings, change_pct=change))
+    return MarketReport(states=tuple(states), missing=tuple(missing))
 
 
 def read_factor_snapshot(config: AppConfig, day: date) -> SnapshotRead:
@@ -101,14 +190,21 @@ def record_scan(config: AppConfig, report: ScanReport, *, scanned_at: datetime) 
                       not_evaluated=len(report.not_evaluated), substituted=len(report.substituted),
                       prev_close_mismatch=len(report.prev_close_mismatch), raw_file=raw_file.as_posix())
         signals = signal_records(report)
+        indices = index_snapshots(report)
         with open_existing_store(config.settings.db_path) as store:
-            run_id = store.record_scan(run, signals, report.quotes)
+            run_id = store.record_scan(run, signals, report.quotes, indices)
     except Exception as exc:
         logger.exception("訊號紀錄寫入失敗")
         raise JobFailed(f"已推播 Discord，但訊號紀錄寫入失敗（{type(exc).__name__}: {exc}）") from exc
-    logger.info("已寫入訊號紀錄 #%d：訊號 %d 個、報價快照 %d 檔，原始資料 %s", run_id, len(signals),
-                len(report.quotes), raw_file)
+    logger.info("已寫入訊號紀錄 #%d：訊號 %d 個、報價快照 %d 檔、大盤指數 %d 個，原始資料 %s", run_id, len(signals),
+                len(report.quotes), len(indices), raw_file)
     return run_id
+
+
+def index_snapshots(report: ScanReport) -> list[IndexSnapshot]:
+    """推播中顯示的大盤指數（14.3）；沒有顯示的不記錄。"""
+    states = report.market.states if report.market is not None else ()
+    return [snapshot for state in states if (snapshot := state.snapshot()) is not None]
 
 
 def signal_records(report: ScanReport) -> list[SignalRecord]:
@@ -122,10 +218,13 @@ def signal_records(report: ScanReport) -> list[SignalRecord]:
 
 
 def write_raw_snapshot(directory: Path, report: ScanReport, *, scanned_at: datetime) -> Path:
-    """MIS 回傳的原始資料列（每檔約 40 個欄位）存成 gzip 壓縮的 JSON，檔名為掃描時間（D46）。"""
+    """MIS 回傳的原始資料列（每檔約 40 個欄位）存成 gzip 壓縮的 JSON，檔名為掃描時間（D46）。
+    大盤指數的原始資料列放在另一個鍵 index_records（14.3）。"""
     path = directory / f"{scanned_at:%Y-%m-%d_%H%M%S}.json.gz"
+    index_quotes = report.market.quotes if report.market is not None else ()
     content = {"date": report.day.isoformat(), "scanned_at": scanned_at.isoformat(timespec="seconds"),
-               "records": [quote.raw for quote in report.quotes if quote.raw is not None]}
+               "records": [quote.raw for quote in report.quotes if quote.raw is not None],
+               "index_records": [quote.raw for quote in index_quotes if quote.raw is not None]}
     directory.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wt", encoding="utf-8") as f:
         json.dump(content, f, ensure_ascii=False)

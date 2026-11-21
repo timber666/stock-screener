@@ -7,8 +7,9 @@ from pathlib import Path
 from types import TracebackType
 
 from screener.data.base import EventCoverage
-from screener.models import (ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult, Listing, Market,
-                             PriceSubstitute, Quote, ScanRun, Side, SignalRecord, Trend)
+from screener.models import (ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult, IndexBar,
+                             IndexSnapshot, Listing, Market, PriceSubstitute, Quote, ScanRun, Side, SignalRecord,
+                             Trend)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS daily_prices (
@@ -92,6 +93,27 @@ CREATE TABLE IF NOT EXISTS quote_snapshots (  -- 該次掃描 MIS 回傳的全�
     best_ask    REAL,
     PRIMARY KEY (run_id, code)
 );
+CREATE TABLE IF NOT EXISTS index_prices (     -- 大盤指數的日 K（update 寫入，PROJECT_PLAN.md 14.3）；不放 daily_prices
+    code    TEXT    NOT NULL,           -- TAIEX | TPEx
+    date    TEXT    NOT NULL,           -- YYYY-MM-DD
+    open    REAL    NOT NULL,
+    high    REAL    NOT NULL,
+    low     REAL    NOT NULL,
+    close   REAL    NOT NULL,
+    PRIMARY KEY (code, date)
+);
+CREATE TABLE IF NOT EXISTS index_snapshots (  -- 推播時的大盤指數（scan 寫入）；不放 quote_snapshots（成績單的基準）
+    run_id      INTEGER NOT NULL REFERENCES scan_runs (id),
+    code        TEXT    NOT NULL,           -- TAIEX | TPEx
+    date        TEXT    NOT NULL,           -- MIS 資料日期
+    open        REAL,                       -- 沒有值時為 NULL
+    high        REAL,
+    low         REAL,
+    last        REAL,                       -- 現值 z
+    prev_close  REAL,                       -- 昨收 y
+    trend       TEXT    NOT NULL,           -- bull | range | bear | unknown，以 13:10 的暫定 K 棒判斷
+    PRIMARY KEY (run_id, code)
+);
 """
 
 _UPSERT_BAR = """
@@ -151,6 +173,21 @@ class SqlitePriceStore:
             for c, d, o, h, lo, cl, v in rows
         ]
 
+    # --- 大盤指數的日 K（14.3）-------------------------------------------------
+
+    def latest_index_date(self, code: str) -> date | None:
+        return self._date_of("SELECT MAX(date) FROM index_prices WHERE code = ?", code)
+
+    def upsert_index_bars(self, bars: Sequence[IndexBar]) -> int:
+        return self._write(
+            "INSERT OR REPLACE INTO index_prices (code, date, open, high, low, close) VALUES (?, ?, ?, ?, ?, ?)",
+            [(b.code, b.date.isoformat(), b.open, b.high, b.low, b.close) for b in bars],
+        )
+
+    def get_index_bars(self, code: str) -> list[IndexBar]:
+        rows = self._rows("SELECT date, open, high, low, close FROM index_prices", code)
+        return [IndexBar(code, date.fromisoformat(d), o, h, lo, c) for d, o, h, lo, c in rows]
+
     # --- 除權息與公司行動 -----------------------------------------------------
 
     def upsert_dividends(self, events: Sequence[DividendEvent]) -> int:
@@ -203,7 +240,8 @@ class SqlitePriceStore:
 
     # --- 盤中掃描的紀錄 -------------------------------------------------------
 
-    def record_scan(self, run: ScanRun, signals: Sequence[SignalRecord], quotes: Sequence[Quote]) -> int:
+    def record_scan(self, run: ScanRun, signals: Sequence[SignalRecord], quotes: Sequence[Quote],
+                    indices: Sequence[IndexSnapshot] = ()) -> int:
         with self._conn:                    # 同一個交易：任何一步失敗時整次掃描都不寫入
             cursor = self._conn.execute(
                 "INSERT INTO scan_runs (date, scanned_at, rules_fingerprint, observed, evaluated, not_evaluated,"
@@ -225,6 +263,12 @@ class SqlitePriceStore:
                 " best_bid, best_ask) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [(run_id, q.code, q.date.isoformat(), q.open, q.high, q.low, q.last, q.prev_close, q.volume,
                   q.best_bid, q.best_ask) for q in quotes],
+            )
+            self._conn.executemany(
+                "INSERT INTO index_snapshots (run_id, code, date, open, high, low, last, prev_close, trend)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [(run_id, i.code, i.date.isoformat(), i.open, i.high, i.low, i.last, i.prev_close, i.trend.value)
+                 for i in indices],
             )
         return run_id
 
@@ -257,6 +301,15 @@ class SqlitePriceStore:
             (run_id,),
         ).fetchall()
         return {code: Quote(code, date.fromisoformat(d), *values) for code, d, *values in rows}
+
+    def get_index_snapshot(self, run_id: int) -> dict[str, IndexSnapshot]:
+        rows = self._conn.execute(
+            "SELECT code, date, open, high, low, last, prev_close, trend FROM index_snapshots"
+            " WHERE run_id = ? ORDER BY rowid",
+            (run_id,),
+        ).fetchall()
+        return {code: IndexSnapshot(code, date.fromisoformat(d), o, h, lo, last, prev, Trend(trend))
+                for code, d, o, h, lo, last, prev, trend in rows}
 
     # --- 共用 -----------------------------------------------------------------
 

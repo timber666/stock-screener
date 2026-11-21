@@ -18,8 +18,8 @@ from screener.data.db import SqlitePriceStore
 from screener.engine import Engine
 from screener.jobs import JobFailed
 from screener.jobs import signal_report as job
-from screener.models import (DailyBar, DividendResult, Market, PriceSubstitute, Quote, ScanRun, Side, SignalRecord,
-                             StockInfo, Trend)
+from screener.models import (DailyBar, DividendResult, IndexBar, IndexSnapshot, Market, PriceSubstitute, Quote, ScanRun,
+                             Side, SignalRecord, StockInfo, Trend)
 from screener.research.signal_report import (APPEARED, CONSISTENT, EVENTS, NOT_EVALUATED, SNAPSHOT, VANISHED,
                                              Period, build_report, consistency, extremes, performance,
                                              read_m6_validation, report_period)
@@ -335,3 +335,88 @@ def test_job_writes_csv_and_pushes(consistency_store: SqlitePriceStore, tmp_path
     assert out.getvalue().startswith("【訊號成績單】2026-02-02 ～ 02-06")
     assert (tmp_path / "report" / "2026-02-06.csv").is_file()
     assert "M6 驗證段" not in "".join(notifier.sent)          # 沒有回測結果時不顯示
+
+
+# --- 大盤（PROJECT_PLAN.md 14.3、R45）-----------------------------------------
+# 上一週的週五 01-30 與本週一～五：
+#   1111（上市）100、100、102、104、106、110；5555（上櫃）100、100、99、98、97、95。
+#   加權 1000、1000、1020、1040、1060、1100：一路上漲、沒碰過 MA5，沒有轉折點，收盤重算為資料不足。
+#   櫃買沒有日 K。
+# 週一推播時記錄的加權趨勢為空頭（13:10）；週二的推播沒有記錄指數（上線前的日子），改用收盤重算。
+
+PREV_FRI = date(2026, 1, 30)
+
+
+@pytest.fixture
+def market_store(store: SqlitePriceStore) -> SqlitePriceStore:
+    store.upsert_bars(bars("1111", [100, 100, 102, 104, 106, 110], FRI) + bars("5555", [100, 100, 99, 98, 97, 95], FRI))
+    days = pd.bdate_range(end=FRI, periods=6).date
+    store.upsert_index_bars([IndexBar("TAIEX", day, close, close, close, close)
+                             for day, close in zip(days, [1000, 1000, 1020, 1040, 1060, 1100])])
+    run = ScanRun(day=MON, scanned_at=datetime.fromisoformat(f"{MON}T13:10:00"), rules_fingerprint=FINGERPRINT,
+                  observed=2, evaluated=2, not_evaluated=0, substituted=0, prev_close_mismatch=0, raw_file=None)
+    store.record_scan(run, [record("1111", "ma_bull_alignment", 100.0), record("5555", "ma_bull_alignment", 100.0)],
+                      [quote("1111", MON, 100.0), quote("5555", MON, 100.0)],
+                      [IndexSnapshot("TAIEX", MON, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, Trend.BEAR)])
+    scan(store, TUE, [record("1111", "ma_bull_alignment", 102.0)], [quote("1111", TUE, 102.0), quote("5555", TUE, 99.0)])
+    return store
+
+
+def market_report(store: SqlitePriceStore):
+    stocks = [stock("1111"), replace(stock("5555"), market=Market.OTC)]
+    return build_report(store, stocks, engine=ENGINE, trend_config=CONFIG.rules.trend, fingerprint=FINGERPRINT,
+                        period=WEEK, horizons=(1, 5))
+
+
+def test_market_section(market_store: SqlitePriceStore) -> None:
+    report = market_report(market_store)
+
+    (message,) = format_messages(report, m6={}, top_n=3, csv_path=Path("x.csv"), limit=2000)
+
+    lines = message.splitlines()
+    start = lines.index("━━ 大盤 ━━")                          # 表頭之後
+    assert lines[start - 1] == "" and lines[start + 1:start + 5] == [
+        "加權 1,000.00 → 1,100.00  +10.00%｜空頭 1 天、資料不足 4 天",
+        "櫃買：資料庫沒有這段期間的指數日 K",
+        "觀察清單等權 +2.50%（上市 +10.00%、上櫃 -5.00%）",      # 110 / 100 − 1 與 95 / 100 − 1 的平均
+        "",
+    ]
+    assert lines.index("━━ 大盤 ━━") < lines.index("━━ 盤中 vs 收盤 ━━")
+
+
+def test_cumulative_is_grouped_by_the_market_index_trend(market_store: SqlitePriceStore) -> None:
+    # 持有 1 日。週一 1111：102 / 100 − 1 = +2.00%，基準 (+2% + (99 / 100 − 1)) / 2 = +0.5%，超額 +1.50%；
+    # 週二 1111：104 / 102 − 1 = +1.9608%，基準 (+1.9608% + (98 / 99 − 1)) / 2 = +0.4753%，超額 +1.4855%。
+    # 5555 是上櫃股，櫃買沒有資料，不列入分組。
+    report = market_report(market_store)
+
+    (message,) = format_messages(report, m6={}, top_n=3, csv_path=Path("x.csv"), limit=2000)
+
+    lines = message.splitlines()
+    one = lines.index("━━ 依大盤分組（M7 上線以來，2026-02-02 起，持有 1 日；所屬市場指數的趨勢）━━")
+    assert lines[one + 1:one + 4] == ["多方｜指數空頭  1 次｜平均 +2.00%｜勝率 100%｜超額 +1.50%",
+                                      "多方｜指數資料不足  1 次｜平均 +1.96%｜勝率 100%｜超額 +1.49%", ""]
+    five = lines.index("━━ 依大盤分組（M7 上線以來，2026-02-02 起，持有 5 日；所屬市場指數的趨勢）━━")
+    assert lines[five + 1] == "（尚無持有滿 5 日、有指數資料的訊號）"
+    assert one > lines.index("━━ 累積（M7 上線以來，2026-02-02 起，持有 5 日）━━")
+
+
+def test_csv_has_the_index_trend_and_its_source(market_store: SqlitePriceStore, tmp_path: Path) -> None:
+    path = tmp_path / "out.csv"
+
+    write_csv(market_report(market_store), path)
+
+    table = pd.read_csv(path, encoding="utf-8-sig", dtype={"代號": str}, keep_default_na=False)
+    assert table[["日期", "代號", "所屬指數", "指數趨勢", "指數趨勢來源"]].values.tolist() == [
+        ["2026-02-02", "1111", "加權", "空頭", "13:10"],
+        ["2026-02-02", "5555", "櫃買", "", "沒有指數資料"],
+        ["2026-02-03", "1111", "加權", "資料不足", "收盤重算"],
+    ]
+
+
+def test_market_section_without_any_index_data(consistency_store: SqlitePriceStore) -> None:
+    (message,) = format_messages(report_of(consistency_store, ["1111", "2222", "3333", "4444"]), m6={}, top_n=3,
+                                 csv_path=Path("x.csv"), limit=2000)
+
+    assert "加權：資料庫沒有這段期間的指數日 K" in message.splitlines()
+    assert "（尚無持有滿 1 日、有指數資料的訊號）" in message.splitlines()

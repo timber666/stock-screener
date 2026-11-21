@@ -23,3 +23,6 @@ discord:
 factor_snapshot:              # 研究端每週產生的營收年增快照（factor-snapshot），scan 唯讀（D57）
   path: data/factor_snapshot.csv
   max_age_days: 10            # 產生日到今天超過這麼多天就不顯示，並在訊息底部提醒；檔案不存在或格式錯誤時同樣不顯示
+market_index:                 # 推播與成績單顯示的加權、櫃買指數（PROJECT_PLAN.md 14.3，D60）：只用於顯示；趨勢沿用 rules.yaml 的 trend
+  ma: 20                      # 月線：顯示現值相對 MA20 的位置
+  alignment_mas: [5, 10, 20]  # 三線排列：由短到長，今日全部遞減顯示「三線多排」、全部遞增顯示「三線空排」

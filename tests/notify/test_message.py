@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from conftest import make_bars, make_context
-from screener.models import (FactorSnapshot, Hit, Market, PriceSubstitute, ScanReport, Side, Signal, SnapshotRead,
-                             SnapshotStatus, StockInfo, Trend)
+from screener.models import (MARKET_INDICES, FactorSnapshot, Hit, IndexState, Market, MarketReport, PriceSubstitute,
+                             ScanReport, Side, Signal, SnapshotRead, SnapshotStatus, StockInfo, Trend)
 from screener.notify.message import format_failure, format_messages, format_report, text_length
 
 INDUSTRIES = {"PCB": ("銅箔基板", "PCB製造"), "記憶體": (), "半導體": ("製造", "封測")}
@@ -331,3 +331,62 @@ def test_replay_has_no_revenue_growth() -> None:
     text = format_report(report(hit("2330", "半導體", "製造", "三線多排")), INDUSTRIES)
 
     assert "營收年增" not in text and "因子快照" not in text
+
+
+# --- 大盤指數（PROJECT_PLAN.md 14.3）------------------------------------------
+
+TAIEX, TPEX = MARKET_INDICES
+
+
+def state(index, value: float, change: float | None, trend: Trend, gap: float | None,
+          alignment=None) -> IndexState:
+    return IndexState(index=index, value=value, change_pct=change, trend=trend, ma_gap_pct=gap, alignment=alignment)
+
+
+def test_index_lines_follow_the_title() -> None:
+    # 數字為 2026-11-20 的實際收盤（14.3 的完成標準）
+    market = MarketReport(states=(state(TAIEX, 36033.29, -6.228971, Trend.BEAR, -15.651561, "bear"),
+                                  state(TPEX, 263.31, -7.717380, Trend.BEAR, -22.051394, "bear")))
+
+    lines = format_report(replace(report(is_replay=False), market=market), INDUSTRIES).splitlines()
+
+    assert lines[:4] == ["【盤中選股】2026-10-30 13:10（暫定 K 棒，收盤前可能變動）",
+                         "加權 36,033.29 ▼6.23%｜空頭｜月線之下 15.7%｜三線空排",
+                         "櫃買 263.31 ▼7.72%｜空頭｜月線之下 22.1%｜三線空排",
+                         ""]
+
+
+@pytest.mark.parametrize(
+    ("index_state", "line"),
+    [
+        (state(TAIEX, 41574.72, -3.199592, Trend.RANGE, -10.860385, "bear"),
+         "加權 41,574.72 ▼3.20%｜盤整｜月線之下 10.9%｜三線空排"),
+        (state(TAIEX, 100.0, 1.25, Trend.BULL, 3.04, "bull"), "加權 100.00 ▲1.25%｜多頭｜月線之上 3.0%｜三線多排"),
+        (state(TAIEX, 100.0, 0.001, Trend.RANGE, 0.0), "加權 100.00 0.00%｜盤整｜月線上"),
+        (state(TAIEX, 100.0, None, Trend.UNKNOWN, None), "加權 100.00｜資料不足"),
+    ],
+    ids=["below", "above", "flat", "no-data"],
+)
+def test_index_line_fields(index_state: IndexState, line: str) -> None:
+    lines = format_report(replace(report(), market=MarketReport(states=(index_state,))), INDUSTRIES).splitlines()
+
+    assert lines[1] == line
+
+
+@pytest.mark.parametrize(
+    ("market", "is_replay", "footer"),
+    [
+        (MarketReport(failed=True), False, ["⚠️ 大盤指數抓取失敗，未顯示"]),
+        (MarketReport(missing=("櫃買",), mismatch=("加權",)), False,
+         ["⚠️ 大盤指數沒有今天的報價，未顯示：櫃買", "⚠️ 大盤指數昨收不一致（資料未更新）：加權"]),
+        (MarketReport(missing=("加權", "櫃買")), True, ["⚠️ 大盤指數當日沒有日 K，未顯示：加權、櫃買"]),
+        (MarketReport(), False, []),
+        (None, False, []),
+    ],
+    ids=["failed", "missing-and-mismatch", "replay-missing", "all-shown", "not-computed"],
+)
+def test_index_warnings_are_in_the_footer(market: MarketReport | None, is_replay: bool, footer: list[str]) -> None:
+    lines = format_report(replace(report(is_replay=is_replay), market=market), INDUSTRIES).splitlines()
+
+    assert lines[1] == ""                                       # 沒有指數可顯示：標題下方直接空行
+    assert lines[lines.index("今日無符合標的") + 3:] == footer   # 觀察檔數那一行之後

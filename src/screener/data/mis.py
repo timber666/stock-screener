@@ -1,4 +1,4 @@
-"""TWSE MIS 盤中即時報價，實作 QuoteSource（PROJECT_PLAN.md 8.2）。
+"""TWSE MIS 盤中即時報價，實作 QuoteSource（PROJECT_PLAN.md 8.2）與 IndexQuoteSource（14.3）。
 
 非官方的公開端點，可能變動。已實測確認的行為（2026-10-31，週六）：
 - 一次請求可查多檔：ex_ch 以 | 串接，上市為 tse_、上櫃為 otc_。150 檔可以，290 檔因網址過長回 HTTP 414。
@@ -26,7 +26,7 @@ import requests
 from screener.config import MisSettings
 from screener.data.base import DataSourceError
 from screener.http import HttpClient, RetryableError
-from screener.models import Quote, StockInfo
+from screener.models import IndexQuote, MarketIndex, Quote, StockInfo
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,19 @@ class MisClient:
                 code = record.get("c")
                 if code in wanted:      # 代號或市場錯誤的股票，c 為空字串
                     quotes[code] = _parse_record(record)
+        return quotes
+
+    def fetch_index_quotes(self, indices: Sequence[MarketIndex]) -> dict[str, IndexQuote]:
+        """大盤指數的報價，一次請求（PROJECT_PLAN.md 14.3）。key 為 MarketIndex.code。
+
+        指數的回應沒有 `v`、`b`、`a`（2026-11-21 實測），另外解析：o、h、l、現值 z、昨收 y。
+        """
+        by_mis_code = {index.mis_code: index for index in indices}
+        params = {"ex_ch": "|".join(index.mis_channel for index in indices), "json": "1", "delay": "0"}
+        quotes: dict[str, IndexQuote] = {}
+        for record in self._http.get(API_URL, params, _read_records, label="MIS 大盤指數"):
+            if (index := by_mis_code.get(record.get("c"))) is not None:
+                quotes[index.code] = _parse_index_record(index, record)
         return quotes
 
 
@@ -111,6 +124,22 @@ def _parse_record(record: Mapping[str, Any]) -> Quote:
     if quote.last is None:
         logger.debug("MIS %s 沒有成交價（z 與 trade.z 都沒有值）：%r", code, dict(record))
     return quote
+
+
+def _parse_index_record(index: MarketIndex, record: Mapping[str, Any]) -> IndexQuote:
+    try:
+        return IndexQuote(
+            code=index.code,
+            date=datetime.strptime(record["d"], "%Y%m%d").date(),
+            open=_price(record["o"]),
+            high=_price(record["h"]),
+            low=_price(record["l"]),
+            last=_price(record["z"]),
+            prev_close=_price(record["y"]),
+            raw=dict(record),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise DataSourceError(f"MIS {index.name}指數的報價格式不符（{exc}）：{dict(record)!r}") from exc
 
 
 def _last_price(record: Mapping[str, Any]) -> float | None:

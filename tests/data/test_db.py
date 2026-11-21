@@ -6,8 +6,9 @@ import pytest
 
 from screener.data.base import EventCoverage
 from screener.data.db import SqlitePriceStore
-from screener.models import (ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult, Listing,
-                             Market, PriceSubstitute, Quote, ScanRun, Side, SignalRecord, Trend)
+from screener.models import (ActionKind, CorporateAction, DailyBar, DividendEvent, DividendResult, IndexBar,
+                             IndexSnapshot, Listing, Market, PriceSubstitute, Quote, ScanRun, Side, SignalRecord,
+                             Trend)
 
 
 def bar(code: str, day: str, close: float = 100.0, volume: int = 1000) -> DailyBar:
@@ -141,5 +142,50 @@ def test_failed_scan_record_leaves_nothing(tmp_path: Path) -> None:
     with SqlitePriceStore(tmp_path / "screener.db") as store:
         with pytest.raises(sqlite3.IntegrityError):
             store.record_scan(scan_run(), [SIGNALS[0], SIGNALS[0]], QUOTES)
+
+        assert store.get_scan_runs(date(2026, 1, 1), date(2026, 12, 31)) == []
+
+
+# --- 大盤指數（PROJECT_PLAN.md 14.3）------------------------------------------
+
+def index_bar(code: str, day: str, close: float) -> IndexBar:
+    return IndexBar(code=code, date=date.fromisoformat(day), open=close, high=close + 1, low=close - 1, close=close)
+
+
+def test_index_bars_round_trip_and_overwrite(tmp_path: Path) -> None:
+    with SqlitePriceStore(tmp_path / "screener.db") as store:
+        assert store.latest_index_date("TAIEX") is None
+        store.upsert_index_bars([index_bar("TAIEX", "2026-11-20", 36000.0), index_bar("TAIEX", "2026-11-19", 38426.89),
+                                 index_bar("TPEx", "2026-11-20", 263.31)])
+        store.upsert_index_bars([index_bar("TAIEX", "2026-11-20", 36033.29)])
+
+        assert store.get_index_bars("TAIEX") == [index_bar("TAIEX", "2026-11-19", 38426.89),
+                                                  index_bar("TAIEX", "2026-11-20", 36033.29)]
+        assert store.latest_index_date("TPEx") == date(2026, 11, 20)
+        # 指數不放進 daily_prices：rt-backfill、rt-check 會讀 daily_prices 的全部代號（REALTIME_PLAN.md 7.2）
+        assert store.latest_date("TAIEX") is None and store.get_bars("TAIEX") == []
+
+
+INDEX_SNAPSHOTS = [
+    IndexSnapshot("TAIEX", date(2026, 11, 4), 43000.0, 43100.0, 42800.0, 42948.91, 43307.54, Trend.RANGE),
+    IndexSnapshot("TPEx", date(2026, 11, 4), None, None, None, 343.5, 345.52, Trend.BEAR),
+]
+
+
+def test_index_snapshots_are_recorded_with_the_scan(tmp_path: Path) -> None:
+    with SqlitePriceStore(tmp_path / "screener.db") as store:
+        run_id = store.record_scan(scan_run(), SIGNALS, QUOTES, INDEX_SNAPSHOTS)
+        without = store.record_scan(scan_run(at="13:20:00"), [], [])
+
+        assert store.get_index_snapshot(run_id) == {s.code: s for s in INDEX_SNAPSHOTS}
+        assert store.get_index_snapshot(without) == {}
+        # 指數不放進 quote_snapshots：成績單的基準是當天快照的全部代號（RESEARCH_PLAN.md 4.1）
+        assert set(store.get_snapshot(run_id)) == {q.code for q in QUOTES}
+
+
+def test_failed_index_snapshot_leaves_nothing(tmp_path: Path) -> None:
+    with SqlitePriceStore(tmp_path / "screener.db") as store:
+        with pytest.raises(sqlite3.IntegrityError):
+            store.record_scan(scan_run(), SIGNALS, QUOTES, [INDEX_SNAPSHOTS[0], INDEX_SNAPSHOTS[0]])
 
         assert store.get_scan_runs(date(2026, 1, 1), date(2026, 12, 31)) == []

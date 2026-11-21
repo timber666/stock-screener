@@ -76,6 +76,14 @@ class FactorSnapshotSettings:
 
 
 @dataclass(frozen=True)
+class MarketIndexSettings:
+    """推播與成績單顯示的大盤指數（PROJECT_PLAN.md 14.3、D60）。不放 rules.yaml：不影響訊號，也不改變規則檔指紋。"""
+
+    ma: int                         # 月線
+    alignment_mas: tuple[int, ...]  # 三線排列的均線，由短到長
+
+
+@dataclass(frozen=True)
 class Settings:
     db_path: Path
     log_dir: Path
@@ -85,6 +93,7 @@ class Settings:
     mis: MisSettings
     discord: DiscordSettings
     factor_snapshot: FactorSnapshotSettings
+    market_index: MarketIndexSettings
 
 
 @dataclass(frozen=True)
@@ -319,7 +328,7 @@ def _load_settings(path: Path) -> Settings:
     data = _read_yaml(path)
     where = path.name
     check_keys(data, {"db_path", "log_dir", "snapshot_dir", "backfill_days", "finmind", "mis", "discord",
-                      "factor_snapshot"}, where)
+                      "factor_snapshot", "market_index"}, where)
 
     finmind_where = f"{where} > finmind"
     finmind_data = get_field(data, "finmind", dict, where)
@@ -351,6 +360,16 @@ def _load_settings(path: Path) -> Settings:
                                              max_age_days=get_field(snapshot_data, "max_age_days", int, snapshot_where))
     require(factor_snapshot.max_age_days >= 0, f"{snapshot_where} > max_age_days：不可為負數")
 
+    index_where = f"{where} > market_index"
+    index_data = get_field(data, "market_index", dict, where)
+    check_keys(index_data, {"ma", "alignment_mas"}, index_where)
+    market_index = MarketIndexSettings(ma=get_field(index_data, "ma", int, index_where),
+                                       alignment_mas=tuple(get_field(index_data, "alignment_mas", list, index_where)))
+    require(market_index.ma > 0, f"{index_where} > ma：必須大於 0")
+    mas = market_index.alignment_mas
+    require(len(mas) >= 2 and all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in mas)
+            and list(mas) == sorted(set(mas)), f"{index_where} > alignment_mas：應為至少兩個、由小到大且不重複的正整數")
+
     settings = Settings(
         db_path=Path(get_field(data, "db_path", str, where)),
         log_dir=Path(get_field(data, "log_dir", str, where)),
@@ -360,6 +379,7 @@ def _load_settings(path: Path) -> Settings:
         mis=mis,
         discord=discord,
         factor_snapshot=factor_snapshot,
+        market_index=market_index,
     )
     require(settings.backfill_days > 0, f"{where} > backfill_days：必須大於 0")
     return settings

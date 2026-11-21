@@ -13,7 +13,7 @@ from screener.__main__ import EXIT_CONFIG_ERROR, EXIT_FAILED, EXIT_OK, main
 from screener.data.base import DataSourceError
 from screener.data.db import SqlitePriceStore
 from screener.jobs import daily_update, intraday_scan
-from screener.models import DailyBar, Quote
+from screener.models import MARKET_INDICES, DailyBar, IndexBar, Quote
 from screener.notify.base import NotifyError
 
 
@@ -153,6 +153,11 @@ class FakeFinMindClient:
             raise DataSourceError("已達 FinMind 每小時請求上限")
         return [DailyBar(code=code, date=end, open=10.0, high=11.0, low=9.0, close=10.5, volume=100)]
 
+    def fetch_index_prices(self, code: str, start: date, end: date) -> list[IndexBar]:
+        if code == self.fail_on:
+            raise DataSourceError("已達 FinMind 每小時請求上限")
+        return [IndexBar(code=code, date=end, open=100.0, high=101.0, low=99.0, close=100.5)]
+
 
 @pytest.fixture
 def fake_finmind(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeFinMindClient]:
@@ -176,8 +181,25 @@ def test_update_creates_database(config_dir: Path, fake_finmind: type[FakeFinMin
     with SqlitePriceStore(config_dir.parent / "data" / "screener.db") as store:
         for item in stocks:
             assert store.latest_date(item["code"]) == date.today()
+        for index in MARKET_INDICES:                    # 個股之後更新大盤指數，存在另一個資料表（14.3）
+            assert store.latest_index_date(index.code) == date.today()
+            assert store.latest_date(index.code) is None
     assert fake_finmind.instances[0].token == "token-from-env-file"
     assert "寫入 2 筆" in read_log(config_dir)
+
+
+def test_update_fails_when_an_index_fails(config_dir: Path, fake_finmind: type[FakeFinMindClient],
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    # 同個股（7.1 第 4 步）：中止、結束碼 1；指數排在個股之後，個股已經寫入（PROJECT_PLAN.md 14.3、D60）
+    monkeypatch.setattr(fake_finmind, "fail_on", "TPEx")
+
+    assert main(["--config-dir", str(config_dir), "update"]) == EXIT_FAILED
+
+    with SqlitePriceStore(config_dir.parent / "data" / "screener.db") as store:
+        assert all(store.latest_date(item["code"]) == date.today()
+                   for item in read_yaml(config_dir / "watchlist.yaml")["stocks"])
+        assert store.latest_index_date("TAIEX") == date.today() and store.latest_index_date("TPEx") is None
+    assert "櫃買指數（TPEx）抓取失敗" in read_log(config_dir)
 
 
 def test_update_failure_exits_with_failed_code(

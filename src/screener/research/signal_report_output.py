@@ -10,10 +10,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from screener.models import Side
+from screener.models import MARKET_INDICES, Market, Side, Trend
 from screener.notify.message import Section, pack_sections
 from screener.research.signal_report import (APPEARED, NO_CLOSE_BAR, NOT_EVALUATED, VANISHED, WEEK, SignalReport,
-                                             consistency, extremes, performance)
+                                             consistency, extremes, market_performance, performance)
 
 DISCLAIMER = "僅為統計紀錄，不構成投資建議"
 
@@ -21,10 +21,56 @@ DISCLAIMER = "僅為統計紀錄，不構成投資建議"
 def format_messages(report: SignalReport, *, m6: Mapping[tuple[str, int], float], top_n: int, csv_path: Path,
                     limit: int) -> list[str]:
     """m6：M6 驗證段的平均超額報酬，key 為（規則名稱, 持有天數）；沒有時不顯示。"""
-    sections = [_header(report), _consistency(report), _week(report, top_n),
+    sections = [_header(report), _market(report), _consistency(report), _week(report, top_n),
                 *(_cumulative(report, n, m6) for n in report.horizons),
+                *(_by_market(report, n) for n in report.horizons),
                 Section(head=(f"明細：{csv_path.as_posix()}", DISCLAIMER))]
     return pack_sections(sections, limit)
+
+
+def _market(report: SignalReport) -> Section:
+    """大盤一段（PROJECT_PLAN.md 14.3、R45）：例「加權 43,675.12 → 36,033.29  -17.50%｜空頭 5 天」。"""
+    title = "━━ 大盤 ━━"
+    items = []
+    for index, week in zip(MARKET_INDICES, report.indices):
+        if week is None:
+            items.append((f"{index.name}：資料庫沒有這段期間的指數日 K",))
+            continue
+        line = f"{index.name} {week.start_close:,.2f} → {week.end_close:,.2f}  {_pct(week.change)}"
+        if week.trends:
+            line += f"｜{_trend_runs(week.trends)}"
+        items.append((line,))
+    if (watchlist := report.watchlist_week) is not None:
+        parts = "、".join(f"{_MARKET_LABELS[market]} {_pct(value)}" for market, value in watchlist.by_market.items())
+        items.append((f"觀察清單等權 {_pct(watchlist.mean)}（{parts}）",))
+    return Section(head=(title,), items=tuple(items), tail=("",), resume_inside=(f"{title}（續）",))
+
+
+_MARKET_LABELS = {Market.TSE: "上市", Market.OTC: "上櫃"}
+
+
+def _trend_runs(trends: Sequence[tuple[date, Trend]]) -> str:
+    """連續相同的趨勢合併，例「盤整 2 天、空頭 3 天」。"""
+    runs: list[list] = []
+    for _, trend in trends:
+        if runs and runs[-1][0] is trend:
+            runs[-1][1] += 1
+        else:
+            runs.append([trend, 1])
+    return "、".join(f"{trend.label} {days} 天" for trend, days in runs)
+
+
+def _by_market(report: SignalReport, n: int) -> Section:
+    """累積統計依方向 × 訊號當天所屬市場指數的趨勢分組（R45）。"""
+    since = f"{report.first_day} 起，" if report.first_day else ""
+    title = f"━━ 依大盤分組（M7 上線以來，{since}持有 {n} 日；所屬市場指數的趨勢）━━"
+    labels = {side.value: side.label for side in Side}
+    items = [(f"{labels[side]}｜指數{trend}  {int(row['count'])} 次｜平均 {_pct(row['mean'])}｜"
+              f"勝率 {_rate(row['win_rate'])}｜超額 {_pct(row['excess'])}",)
+             for (side, trend), row in market_performance(report.pushed_rows, n).iterrows()]
+    if not items:
+        items = [(f"（尚無持有滿 {n} 日、有指數資料的訊號）",)]
+    return Section(head=(title,), items=tuple(items), tail=("",), resume_inside=(f"{title}（續）",))
 
 
 def _header(report: SignalReport) -> Section:
@@ -134,5 +180,8 @@ def write_csv(report: SignalReport, path: Path) -> None:
             table[f"{label}{n}日(%)"] = rows[f"{key}_{n}"].round(4)
     table["除權息調整"] = rows["adjustment"]
     table["規則有變更"] = rows["rule_changed"]
+    table["所屬指數"] = rows["index_name"]
+    table["指數趨勢"] = rows["index_trend"]
+    table["指數趨勢來源"] = rows["index_source"]
     path.parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(path, index=False, encoding="utf-8-sig")

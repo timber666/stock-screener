@@ -20,7 +20,7 @@ from conftest import FIXTURES_DIR, FakeResponse, FakeSession, FakeTime
 from screener.config import MisSettings
 from screener.data.base import DataSourceError
 from screener.data.mis import API_URL, MisClient
-from screener.models import Market, PriceSubstitute, Quote, StockInfo
+from screener.models import MARKET_INDICES, IndexQuote, Market, PriceSubstitute, Quote, StockInfo
 
 SETTINGS = MisSettings(timeout_sec=10, retry=2, retry_backoff_sec=3, request_interval_sec=3, batch_size=50,
                        missing_price_retry=1, missing_price_wait_sec=5)
@@ -216,3 +216,48 @@ def test_unexpected_body_is_rejected(response: FakeResponse) -> None:
 def test_malformed_record_is_rejected() -> None:
     with pytest.raises(DataSourceError, match="2330 的報價格式不符"):
         make_client(FakeSession(body(record("2330", z="abc")))).fetch_quotes([stock("2330")])
+
+
+# --- 大盤指數（PROJECT_PLAN.md 14.3）------------------------------------------
+# tests/fixtures/mis_index_20261120.json 是實際回應（2026-11-21 週六查詢，回傳 11/20 收盤後的資料）：
+# 加權 t00、櫃買 o00。指數沒有 v、b、a 欄位。
+
+INDEX_BODY: dict[str, Any] = json.loads((FIXTURES_DIR / "mis_index_20261120.json").read_text(encoding="utf-8"))
+
+
+def index_record(mis_code: str, **overrides: str) -> dict[str, Any]:
+    (found,) = [r for r in INDEX_BODY["msgArray"] if r["c"] == mis_code]
+    return {**copy.deepcopy(found), **overrides}
+
+
+def test_parses_real_index_response() -> None:
+    session = FakeSession(FakeResponse(200, INDEX_BODY))
+
+    quotes = make_client(session).fetch_index_quotes(MARKET_INDICES)
+
+    (call,) = session.calls
+    assert call["params"] == {"ex_ch": "tse_t00.tw|otc_o00.tw", "json": "1", "delay": "0"}
+    assert quotes["TAIEX"] == IndexQuote(code="TAIEX", date=date(2026, 11, 20), open=37646.13, high=37646.13,
+                                         low=35738.68, last=36033.29, prev_close=38426.89)
+    assert quotes["TPEx"] == IndexQuote(code="TPEx", date=date(2026, 11, 20), open=280.79, high=280.79,
+                                        low=262.77, last=263.31, prev_close=285.33)
+    assert {"v", "b", "a"}.isdisjoint(quotes["TAIEX"].raw)        # 原始資料列保留，供存檔（D46）
+
+
+def test_index_dash_means_no_value_and_unknown_codes_are_ignored() -> None:
+    session = FakeSession(FakeResponse(200, {**INDEX_BODY, "msgArray": [
+        index_record("t00", z="-", o="-"), {**index_record("o00"), "c": ""}]}))
+
+    quotes = make_client(session).fetch_index_quotes(MARKET_INDICES)
+
+    assert quotes["TAIEX"].last is None and quotes["TAIEX"].open is None
+    assert "TPEx" not in quotes
+
+
+def test_malformed_index_record_is_rejected() -> None:
+    broken = index_record("t00")
+    del broken["y"]
+
+    with pytest.raises(DataSourceError, match="加權指數的報價格式不符"):
+        make_client(FakeSession(FakeResponse(200, {**INDEX_BODY, "msgArray": [broken]}))).fetch_index_quotes(
+            MARKET_INDICES)

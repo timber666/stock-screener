@@ -166,6 +166,100 @@ class PriceSubstitute(str, Enum):
 
 
 @dataclass(frozen=True)
+class MarketIndex:
+    """推播與成績單顯示的大盤指數（PROJECT_PLAN.md 14.3、D60）。"""
+
+    code: str                       # FinMind 的 data_id，也是資料庫的代號
+    name: str                       # 顯示的名稱
+    market: Market                  # 所屬市場：成績單依訊號所屬市場的指數分組（RESEARCH_PLAN.md R45）
+    mis_code: str                   # MIS 的代號；查詢時為 {market}_{mis_code}.tw
+
+    @property
+    def mis_channel(self) -> str:
+        return f"{self.market.value}_{self.mis_code}.tw"
+
+
+MARKET_INDICES = (                  # 推播的顯示順序
+    MarketIndex(code="TAIEX", name="加權", market=Market.TSE, mis_code="t00"),
+    MarketIndex(code="TPEx", name="櫃買", market=Market.OTC, mis_code="o00"),
+)
+
+
+@dataclass(frozen=True)
+class IndexBar:
+    """大盤指數的一根日 K（index_prices）。指數的成交量單位與個股不同，不存。"""
+
+    code: str
+    date: date
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+@dataclass(frozen=True)
+class IndexQuote:
+    """大盤指數的盤中報價（MIS 快照）。指數沒有成交量與買賣價；沒有值（"-"）的欄位為 None。"""
+
+    code: str                       # MarketIndex.code
+    date: date
+    open: float | None
+    high: float | None
+    low: float | None
+    last: float | None              # 現值 z
+    prev_close: float | None        # 昨收 y
+    raw: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)  # MIS 原始資料列，供存檔（D46）
+
+
+@dataclass(frozen=True)
+class IndexSnapshot:
+    """推播時的指數報價與趨勢（index_snapshots）：成績單依推播時的趨勢分組（RESEARCH_PLAN.md R45）。"""
+
+    code: str
+    date: date
+    open: float | None
+    high: float | None
+    low: float | None
+    last: float | None
+    prev_close: float | None
+    trend: Trend                    # 以 13:10 的暫定 K 棒判斷
+
+
+Alignment = Literal["bull", "bear"]  # 三線多排、三線空排
+
+
+@dataclass(frozen=True)
+class IndexState:
+    """一個指數在推播時的狀態（PROJECT_PLAN.md 14.3）。"""
+
+    index: MarketIndex
+    value: float                    # 盤中為現值，回放為收盤
+    change_pct: float | None        # 漲跌幅（%）：盤中以 MIS 昨收計算，回放以前一日收盤計算
+    trend: Trend
+    ma_gap_pct: float | None        # 現值相對月線（%）：現值 ÷ MA − 1；算不出 MA 時為 None
+    alignment: Alignment | None     # 今日的三線排列；兩者都不是時為 None
+    quote: IndexQuote | None = None  # 盤中的報價，供記錄；回放為 None
+
+    def snapshot(self) -> IndexSnapshot | None:
+        quote = self.quote
+        if quote is None:
+            return None
+        return IndexSnapshot(quote.code, quote.date, quote.open, quote.high, quote.low, quote.last,
+                             quote.prev_close, self.trend)
+
+
+@dataclass(frozen=True)
+class MarketReport:
+    """推播的大盤指數（PROJECT_PLAN.md 14.3）。拿不到的指數不顯示，訊息底部提醒；不會讓 scan 失敗。"""
+
+    states: tuple[IndexState, ...] = ()
+    failed: bool = False            # MIS 請求失敗（重試後仍失敗）
+    missing: tuple[str, ...] = ()   # 沒有今天的報價（盤中）或當日沒有日 K（回放）的指數名稱
+    mismatch: tuple[str, ...] = ()  # MIS 昨收與資料庫最後一筆收盤不同（或資料庫沒有日 K）的指數名稱
+    quotes: tuple[IndexQuote, ...] = ()  # MIS 回傳的全部指數報價（盤中），原始資料列存檔用
+
+
+@dataclass(frozen=True)
 class Signal:
     """一條觸發規則的結果。"""
 
@@ -239,6 +333,7 @@ class ScanReport:
     substituted: tuple[str, ...] = ()           # 現價為替代值（最佳買價／賣價）的代號（盤中，8.2）
     quotes: tuple[Quote, ...] = ()              # MIS 回傳的全部報價（盤中；重新查詢的以新的取代），供記錄快照
     factor: "SnapshotRead | None" = None        # 營收年增的快照（盤中，D58）；回放為 None，不顯示
+    market: MarketReport | None = None          # 大盤指數（14.3）；None 時不顯示、也不提醒
 
 
 @dataclass(frozen=True)

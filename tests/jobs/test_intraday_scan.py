@@ -21,8 +21,10 @@ from screener.engine import Engine
 from screener.jobs import JobFailed
 from screener.jobs import intraday_scan as intraday_scan_module
 from screener.jobs.intraday_scan import intraday_scan, replay_scan, run
-from screener.models import (DailyBar, FactorSnapshot, Market, PriceSubstitute, Quote, ScanRun, Side, SignalRecord,
-                             StockContext, StockInfo, Trend)
+from screener.analysis.market_index import index_trend
+from screener.models import (MARKET_INDICES, DailyBar, FactorSnapshot, IndexBar, IndexQuote, IndexSnapshot, Market,
+                             MarketIndex, PriceSubstitute, Quote, ScanRun, Side, SignalRecord, StockContext, StockInfo,
+                             Trend)
 from screener.notify.base import NotifyError
 
 CONFIG = load_config(REPO_CONFIG_DIR)
@@ -235,11 +237,25 @@ def quote(code: str, *, day: date = TODAY, open: float | None = 100.0, last: flo
 
 
 class FakeQuotes:
-    """依序回傳每一輪預先設定的報價（只回傳有查詢的代號）；元素為例外時改為拋出。"""
+    """依序回傳每一輪預先設定的報價（只回傳有查詢的代號）；元素為例外時改為拋出。
 
-    def __init__(self, *rounds: Sequence[Quote] | Exception) -> None:
+    indices 為大盤指數的報價（14.3）；沒有設定時查詢指數會失敗，推播底部提醒「大盤指數抓取失敗」。
+    """
+
+    def __init__(self, *rounds: Sequence[Quote] | Exception,
+                 indices: Sequence[IndexQuote] | Exception | None = None) -> None:
         self.rounds = list(rounds)
         self.calls: list[list[str]] = []
+        self.indices = indices
+        self.index_calls = 0
+
+    def fetch_index_quotes(self, indices: Sequence[MarketIndex]) -> dict[str, IndexQuote]:
+        self.index_calls += 1
+        if self.indices is None:
+            raise DataSourceError("測試沒有設定指數的報價")
+        if isinstance(self.indices, Exception):
+            raise self.indices
+        return {q.code: q for q in self.indices}
 
     def fetch_quotes(self, stocks: Sequence[StockInfo]) -> dict[str, Quote]:
         codes = [stock.code for stock in stocks]
@@ -415,10 +431,13 @@ def intraday_config(history_store: SqlitePriceStore, tmp_path: Path, monkeypatch
     """回傳一個函式：以指定的報價取代 MIS，並把觀察清單縮小為 1111、2222。
 
     傳入 Quote 時為只查詢一次的報價；傳入多個 list 時依序為每一輪（重新查詢成交價）的報價。
+    indices 為大盤指數的報價或例外；回傳的 config 的 source 屬性可以取得這次的假來源。
     """
-    def configure(*quotes: Quote | list[Quote]):
+    def configure(*quotes: Quote | list[Quote], indices: Sequence[IndexQuote] | Exception | None = None):
         rounds = list(quotes) if quotes and isinstance(quotes[0], list) else [list(quotes)]
-        monkeypatch.setattr(intraday_scan_module, "MisClient", lambda settings: FakeQuotes(*rounds))
+        source = FakeQuotes(*rounds, indices=indices)
+        configure.source = source
+        monkeypatch.setattr(intraday_scan_module, "MisClient", lambda settings: source)
         watchlist = replace(CONFIG.watchlist, stocks=(stock("1111"), stock("2222")))
         return replace(CONFIG, watchlist=watchlist, settings=settings_in(tmp_path))
     return configure
@@ -440,6 +459,7 @@ def test_run_prints_intraday_report(intraday_config) -> None:
         "",
         "觀察 2 檔｜觸發 1 檔（多方 1、空方 0）",
         "⚠️ 1 檔今日無成交或無報價，未評估：2222",
+        "⚠️ 大盤指數抓取失敗，未顯示",
         "⚠️ 找不到因子快照，未顯示營收年增",
         "",
     ])
@@ -626,3 +646,126 @@ def test_replay_does_not_show_the_snapshot(replay_config) -> None:
     run(replay_config, replay=DAY, notifier=None, out=out)
 
     assert "營收年增" not in out.getvalue() and "因子快照" not in out.getvalue()
+
+
+# --- 大盤指數（PROJECT_PLAN.md 14.3、D60）-------------------------------------
+# 指數的歷史：加權 20 根 100、櫃買 20 根 200（日期同 HISTORY，最後一天 01-30）。
+# 今日加權 110（昨收 100）：MA5 102 > MA10 101 > MA20 100.5 → 三線多排，110 / 100.5 − 1 = +9.45%；
+# 收盤序列與 1111 相同，趨勢同為盤整。今日櫃買 190（昨收 200）：MA5 198 < MA10 199 < MA20 199.5 → 三線空排，
+# 190 / 199.5 − 1 = −4.76%。
+
+TAIEX, TPEX = MARKET_INDICES
+INDEX_HISTORY = {"TAIEX": 100.0, "TPEx": 200.0}
+
+
+def index_history(store: SqlitePriceStore, days=HISTORY.index) -> None:
+    store.upsert_index_bars([IndexBar(code, day, close, close, close, close)
+                             for code, close in INDEX_HISTORY.items() for day in days])
+
+
+def index_quote(code: str, last: float | None, *, day: date = TODAY, prev_close: float | None = None) -> IndexQuote:
+    prev_close = INDEX_HISTORY[code] if prev_close is None else prev_close
+    return IndexQuote(code, day, prev_close, max(prev_close, last or 0), min(prev_close, last or prev_close), last,
+                      prev_close, raw={"c": code, "z": str(last)})
+
+
+def tpex_trend() -> Trend:
+    bars = [IndexBar("TPEx", day, 200.0, 200.0, 200.0, 200.0) for day in HISTORY.index]
+    return index_trend(TPEX, [*bars, IndexBar("TPEx", TODAY, 200.0, 200.0, 190.0, 190.0)], CONFIG.rules.trend)
+
+
+def test_index_lines_are_pushed_and_recorded(intraday_config, history_store: SqlitePriceStore,
+                                             tmp_path: Path) -> None:
+    index_history(history_store)
+    config = intraday_config(quote("1111"), quote("2222"),
+                             indices=[index_quote("TAIEX", 110.0), index_quote("TPEx", 190.0)])
+    notifier = FakeNotifier()
+
+    run(config, replay=None, notifier=notifier, now=NOW)
+
+    (message,) = notifier.sent
+    lines = message.splitlines()
+    assert lines[1:4] == ["加權 110.00 ▲10.00%｜盤整｜月線之上 9.5%｜三線多排",
+                          f"櫃買 190.00 ▼5.00%｜{tpex_trend().label}｜月線之下 4.8%｜三線空排", ""]
+    assert "大盤指數" not in message                             # 都有顯示：底部沒有提醒
+    scan, signals, snapshot = recorded(tmp_path)
+    with SqlitePriceStore(tmp_path / "screener.db") as store:
+        assert store.get_index_snapshot(scan.id) == {
+            "TAIEX": IndexSnapshot("TAIEX", TODAY, 100.0, 110.0, 100.0, 110.0, 100.0, Trend.RANGE),
+            "TPEx": IndexSnapshot("TPEx", TODAY, 200.0, 200.0, 190.0, 190.0, 200.0, tpex_trend()),
+        }
+    assert set(snapshot) == {"1111", "2222"}                    # 指數不放進報價快照（成績單的基準）
+    with gzip.open(tmp_path / "snapshots" / "2026-02-02_131000.json.gz", "rt", encoding="utf-8") as f:
+        archived = json.load(f)
+    assert archived["index_records"] == [{"c": "TAIEX", "z": "110.0"}, {"c": "TPEx", "z": "190.0"}]
+
+
+def test_index_without_todays_quote_or_with_mismatched_close(intraday_config, history_store: SqlitePriceStore,
+                                                             tmp_path: Path) -> None:
+    # 櫃買的資料日期不是今天：不顯示。加權的 MIS 昨收 99 與資料庫 100 不同：照常顯示並提醒（D60）
+    index_history(history_store)
+    config = intraday_config(quote("1111"), quote("2222"),
+                             indices=[index_quote("TAIEX", 110.0, prev_close=99.0),
+                                      index_quote("TPEx", 190.0, day=LAST_TRADING_DAY)])
+    notifier = FakeNotifier()
+
+    run(config, replay=None, notifier=notifier, now=NOW)
+
+    lines = notifier.sent[0].splitlines()
+    assert lines[1].startswith("加權 110.00 ▲11.11%｜") and lines[2] == ""     # 漲跌以 MIS 昨收 99 計算
+    assert "⚠️ 大盤指數沒有今天的報價，未顯示：櫃買" in lines
+    assert "⚠️ 大盤指數昨收不一致（資料未更新）：加權" in lines
+    scan, _, _ = recorded(tmp_path)
+    with SqlitePriceStore(tmp_path / "screener.db") as store:
+        assert set(store.get_index_snapshot(scan.id)) == {"TAIEX"}   # 沒有顯示的不記錄
+
+
+def test_index_without_history_is_shown_as_insufficient(intraday_config) -> None:
+    config = intraday_config(quote("1111"), quote("2222"), indices=[index_quote("TAIEX", 110.0)])
+    out = io.StringIO()
+
+    run(config, replay=None, notifier=None, out=out, now=NOW)
+
+    lines = out.getvalue().splitlines()
+    assert lines[1:3] == ["加權 110.00 ▲10.00%｜資料不足", ""]       # 沒有日 K：算不出月線與趨勢
+    assert "⚠️ 大盤指數沒有今天的報價，未顯示：櫃買" in lines
+    assert "⚠️ 大盤指數昨收不一致（資料未更新）：加權" in lines        # 資料庫沒有日 K 也算不一致
+
+
+@pytest.mark.parametrize("failure", [DataSourceError("MIS 拒絕請求（HTTP 503）"), RuntimeError("意外的錯誤")],
+                         ids=["mis-error", "unexpected"])
+def test_index_failure_does_not_stop_the_push(intraday_config, tmp_path: Path, failure: Exception) -> None:
+    notifier = FakeNotifier()
+
+    run(intraday_config(quote("1111"), quote("2222"), indices=failure), replay=None, notifier=notifier, now=NOW)
+
+    (message,) = notifier.sent
+    assert "⚠️ 大盤指數抓取失敗，未顯示" in message and "1111 股1111" in message
+    scan, signals, _ = recorded(tmp_path)
+    assert signals                                              # 訊號照常記錄
+    with SqlitePriceStore(tmp_path / "screener.db") as store:
+        assert store.get_index_snapshot(scan.id) == {}
+
+
+def test_index_is_not_queried_on_a_non_trading_day(intraday_config) -> None:
+    config = intraday_config(quote("1111", day=LAST_TRADING_DAY), quote("2222", day=LAST_TRADING_DAY),
+                             indices=[index_quote("TAIEX", 110.0)])
+
+    run(config, replay=None, notifier=None, out=io.StringIO(), now=NOW)
+
+    assert intraday_config.source.index_calls == 0
+
+
+def test_replay_shows_index_from_the_database(replay_config, store: SqlitePriceStore) -> None:
+    # 回放 DAY：加權 20 根 100 之後 110，漲跌以前一日收盤計算；櫃買當日沒有日 K → 不顯示並提醒
+    days = FORMS_TODAY.index
+    store.upsert_index_bars([IndexBar("TAIEX", day, close, close, close, close)
+                             for day, close in zip(days, FORMS_TODAY["close"])])
+    store.upsert_index_bars([IndexBar("TPEx", day, 200.0, 200.0, 200.0, 200.0) for day in days[:-1]])
+    out = io.StringIO()
+
+    run(replay_config, replay=DAY, notifier=None, out=out)
+
+    lines = out.getvalue().splitlines()
+    assert lines[:3] == [f"【回放】{DAY}（以收盤 K 棒計算）", "加權 110.00 ▲10.00%｜盤整｜月線之上 9.5%｜三線多排", ""]
+    assert "⚠️ 大盤指數當日沒有日 K，未顯示：櫃買" in lines

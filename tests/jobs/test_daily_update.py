@@ -8,8 +8,8 @@ import pytest
 from screener.data.base import DataSourceError
 from screener.data.db import SqlitePriceStore
 from screener.jobs import JobFailed
-from screener.jobs.daily_update import update_prices
-from screener.models import DailyBar, Market, StockInfo
+from screener.jobs.daily_update import update_indices, update_prices
+from screener.models import MARKET_INDICES, DailyBar, IndexBar, Market, StockInfo
 
 TODAY = date(2026, 10, 30)
 BACKFILL_DAYS = 365
@@ -146,3 +146,42 @@ def test_backfill_without_data_is_warned(store: SqlitePriceStore, caplog: pytest
 
     assert summary.empty_backfill == ["9999"]
     assert "查無任何資料" in caplog.text and "9999" in caplog.text
+
+
+# --- 大盤指數（PROJECT_PLAN.md 14.3）------------------------------------------
+
+class FakeIndexSource:
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.fail_on = fail_on
+        self.calls: list[tuple[str, date, date]] = []
+
+    def fetch_index_prices(self, code: str, start: date, end: date) -> list[IndexBar]:
+        self.calls.append((code, start, end))
+        if code == self.fail_on:
+            raise DataSourceError("已達 FinMind 每小時請求上限")
+        return [IndexBar(code, end, 100.0, 101.0, 99.0, 100.5)]
+
+
+def run_index_update(source: FakeIndexSource, store: SqlitePriceStore, today: date = TODAY) -> int:
+    return update_indices(MARKET_INDICES, source=source, store=store, today=today, backfill_days=BACKFILL_DAYS)
+
+
+def test_indices_are_backfilled_then_updated_incrementally(store: SqlitePriceStore) -> None:
+    source = FakeIndexSource()
+
+    assert run_index_update(source, store) == 2                         # 第一次：回補 backfill_days 天
+    assert run_index_update(source, store) == 0                         # 已是最新：不查詢
+    run_index_update(source, store, today=TODAY + timedelta(days=3))    # 之後：最後一筆的隔天到今天
+
+    start = TODAY - timedelta(days=BACKFILL_DAYS)
+    assert source.calls == [("TAIEX", start, TODAY), ("TPEx", start, TODAY),
+                            ("TAIEX", TODAY + timedelta(days=1), TODAY + timedelta(days=3)),
+                            ("TPEx", TODAY + timedelta(days=1), TODAY + timedelta(days=3))]
+    assert store.latest_index_date("TPEx") == TODAY + timedelta(days=3)
+
+
+def test_index_failure_stops_with_job_failed(store: SqlitePriceStore) -> None:
+    with pytest.raises(JobFailed, match="櫃買指數（TPEx）抓取失敗.*個股的日 K 已更新"):
+        run_index_update(FakeIndexSource(fail_on="TPEx"), store)
+
+    assert store.latest_index_date("TAIEX") == TODAY            # 已寫入的保留，重新執行會從中斷處繼續

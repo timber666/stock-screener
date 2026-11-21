@@ -16,12 +16,15 @@
 
 報酬只用到期間最後一天（含）以前的收盤，同一個期間重跑的結果相同。只讀取資料庫，不寫入
 （PROJECT_PLAN.md 10.4 規則 3）。
+
+大盤（PROJECT_PLAN.md 14.3、R45）：加權、櫃買在期間內的漲跌與每天的趨勢，並列觀察清單等權；訊號另依
+當天所屬市場指數的趨勢分組。趨勢用推播時記錄的標籤，沒有記錄的日子以收盤 K 棒重算。只描述統計。
 """
 
 import logging
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -32,13 +35,15 @@ import pandas as pd
 from screener.analysis.adjustment import event_factors
 from screener.analysis.context import bars_to_frame, build_context
 from screener.analysis.market import limit_prices
+from screener.analysis.market_index import index_trend
 from screener.analysis.numeric import normalize
 from screener.backtest.stats import DEDUPED, EXCLUDE, INCLUDE, RAW_PRICE, SUMMARY_COLUMNS, VALIDATE
 from screener.config import TrendConfig
-from screener.data.base import EventCoverage, EventStore, PriceStore, ScanStore
+from screener.data.base import EventCoverage, EventStore, IndexStore, PriceStore, ScanStore
 from screener.engine import Engine
 from screener.jobs import JobFailed
-from screener.models import Market, PriceSubstitute, Quote, ScanRun, Side, Signal, SignalRecord, StockInfo, Trend
+from screener.models import (MARKET_INDICES, IndexBar, IndexSnapshot, Market, MarketIndex, PriceSubstitute, Quote,
+                             ScanRun, Side, Signal, SignalRecord, StockInfo, Trend)
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +55,8 @@ SNAPSHOT, EVENTS = "快照參考價", "事件資料"
 WEEK = "week"                           # 「本週」：持有到期間最後一個交易日收盤
 
 
-class Store(PriceStore, EventStore, ScanStore, Protocol):
-    """成績單讀取日 K、事件資料與盤中掃描的紀錄。"""
+class Store(PriceStore, EventStore, ScanStore, IndexStore, Protocol):
+    """成績單讀取日 K、事件資料、盤中掃描的紀錄與大盤指數的日 K。"""
 
 
 # --- 期間與推播紀錄 ---------------------------------------------------------
@@ -76,6 +81,7 @@ class ScanDay:
     run: ScanRun
     signals: tuple[SignalRecord, ...]
     snapshot: Mapping[str, Quote]
+    indices: Mapping[str, IndexSnapshot] = field(default_factory=dict)   # 推播時的大盤指數（PROJECT_PLAN.md 14.3）
 
     @property
     def day(self) -> date:
@@ -94,7 +100,8 @@ def first_scan_days(store: ScanStore, start: date, end: date) -> list[ScanDay]:
     first: dict[date, ScanRun] = {}
     for run in store.get_scan_runs(start, end):
         first.setdefault(run.day, run)
-    return [ScanDay(run, tuple(store.get_signal_records(run.id)), store.get_snapshot(run.id))
+    return [ScanDay(run, tuple(store.get_signal_records(run.id)), store.get_snapshot(run.id),
+                    store.get_index_snapshot(run.id))
             for run in first.values()]
 
 
@@ -206,6 +213,100 @@ class PriceBook:
         return None
 
 
+# --- 大盤指數（PROJECT_PLAN.md 14.3、R45）------------------------------------
+
+INDEX_AT_SCAN, INDEX_RECOMPUTED = "13:10", "收盤重算"     # 指數趨勢的來源
+INDEX_NONE, NOT_IN_WATCHLIST = "沒有指數資料", "不在觀察清單"
+INDEX_OF_MARKET = {index.market: index for index in MARKET_INDICES}     # 訊號看所屬市場的指數
+INDEX_TREND_ORDER = (Trend.BULL, Trend.RANGE, Trend.BEAR, Trend.UNKNOWN)
+
+
+@dataclass(frozen=True)
+class IndexWeek:
+    """一個指數在期間內的漲跌：上一期間最後一個交易日的收盤 → 期間最後一個交易日的收盤（價格指數）。"""
+
+    index: MarketIndex
+    start_close: float
+    end_close: float
+    change: float                       # %
+    trends: tuple[tuple[date, Trend], ...]  # 期間內每個交易日的趨勢（有資料的日子）
+
+
+@dataclass(frozen=True)
+class WatchlistWeek:
+    """觀察清單同一段期間收盤到收盤的報酬（%，除權息調整同訊號的報酬）等權平均，另列上市、上櫃。"""
+
+    mean: float
+    count: int
+    by_market: Mapping[Market, float]   # 沒有股票的市場不列
+
+
+class IndexBook:
+    """大盤指數的日 K，以及推播時記錄的趨勢。
+
+    訊號當天的趨勢：當天第一次推播有記錄時，用推播時（13:10）的標籤；上線前的日子或沒有記錄時，
+    以當天的收盤 K 棒重算（R45）。兩者都沒有時為 None。
+    """
+
+    def __init__(self, bars: Mapping[str, Sequence[IndexBar]], scan_days: Sequence[ScanDay],
+                 trend_config: TrendConfig) -> None:
+        self._bars = {code: list(series) for code, series in bars.items()}
+        self._positions = {code: {bar.date: i for i, bar in enumerate(series)} for code, series in self._bars.items()}
+        self._snapshots = {scan_day.day: scan_day.indices for scan_day in scan_days}
+        self._trend_config = trend_config
+        self._trends: dict[tuple[str, date], tuple[Trend | None, str]] = {}
+
+    @classmethod
+    def load(cls, store: IndexStore, scan_days: Sequence[ScanDay], trend_config: TrendConfig) -> "IndexBook":
+        return cls({index.code: store.get_index_bars(index.code) for index in MARKET_INDICES}, scan_days,
+                   trend_config)
+
+    def trend(self, index: MarketIndex, day: date) -> tuple[Trend | None, str]:
+        """（趨勢, 來源）。"""
+        key = (index.code, day)
+        if key not in self._trends:
+            snapshot = self._snapshots.get(day, {}).get(index.code)
+            position = self._positions.get(index.code, {}).get(day)
+            if snapshot is not None and snapshot.date == day:
+                self._trends[key] = (snapshot.trend, INDEX_AT_SCAN)
+            elif position is not None:
+                bars = self._bars[index.code][:position + 1]
+                self._trends[key] = (index_trend(index, bars, self._trend_config), INDEX_RECOMPUTED)
+            else:
+                self._trends[key] = (None, INDEX_NONE)
+        return self._trends[key]
+
+    def week(self, index: MarketIndex, period: Period, trading_days: Sequence[date]) -> IndexWeek | None:
+        """期間之前或期間內沒有日 K 時為 None。"""
+        bars = self._bars.get(index.code, [])
+        before = [bar for bar in bars if bar.date < period.start]
+        within = [bar for bar in bars if period.start <= bar.date <= period.end]
+        if not before or not within:
+            return None
+        start, end = before[-1].close, within[-1].close
+        trends = tuple((day, trend) for day in trading_days if (trend := self.trend(index, day)[0]) is not None)
+        return IndexWeek(index, start, end, (end / start - 1) * 100, trends)
+
+
+def _watchlist_week(book: "PriceBook", infos: Mapping[str, StockInfo], period: Period,
+                    last_trading_day: date | None) -> WatchlistWeek | None:
+    """上一期間最後一個交易日的收盤 → 期間最後一個交易日的收盤；兩天都有日 K 的觀察清單股票。"""
+    before = book.trading_days(date.min, period.start - timedelta(days=1))
+    if not before or last_trading_day is None:
+        return None
+    start = before[-1]
+    returns: dict[str, float] = {}
+    for code in infos:
+        entry = book.close(code, start)
+        if entry is not None and book.has_bar(code, last_trading_day):
+            returns[code] = book.holding(code, start, entry, last_trading_day).ret
+    if not returns:
+        return None
+    by_market = {market: float(np.mean(values)) for market in Market
+                 if (values := [r for code, r in returns.items() if infos[code].market is market])}
+    return WatchlistWeek(float(np.mean(list(returns.values()))), len(returns), by_market)
+
+
 # --- 成績單 -----------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -218,7 +319,9 @@ class SignalReport:
     changed_rule_days: tuple[date, ...]  # 推播時的規則檔與目前不同的日子
     horizons: tuple[int, ...]
     rule_names: dict[str, str]          # 規則 id → 名稱，依規則檔順序
-    rows: pd.DataFrame                  # 每個訊號一列，欄位見 _row
+    rows: pd.DataFrame                  # 每個訊號一列，欄位見 _row 與 _index_columns
+    indices: tuple[IndexWeek | None, ...] = ()  # 依 MARKET_INDICES 的順序；沒有資料的指數為 None
+    watchlist_week: WatchlistWeek | None = None
 
     @property
     def last_trading_day(self) -> date | None:
@@ -249,6 +352,7 @@ def build_report(store: Store, stocks: Sequence[StockInfo], *, engine: Engine, t
 
     trading_days = sorted(set(book.trading_days(period.start, period.end)) | {d.day for d in week})
     calculator = _Calculator(book, period.end, trading_days[-1] if trading_days else period.end, horizons)
+    index_book = IndexBook.load(store, scan_days, trend_config)
     rows: list[dict] = []
     for scan_day in scan_days:
         in_week = scan_day.day >= period.start
@@ -264,12 +368,14 @@ def build_report(store: Store, stocks: Sequence[StockInfo], *, engine: Engine, t
                 status = CONSISTENT if (record.code, record.rule_id) in closing else VANISHED
             rows.append(_row(scan_day, record.code, infos, record.rule_id, record.rule_name, record.side,
                              record.trend, status, in_week=in_week, rule_changed=rule_changed,
-                             calculator=calculator, price=record.price, substitute=record.price_substitute))
+                             calculator=calculator, price=record.price, substitute=record.price_substitute)
+                        | _index_columns(index_book, infos, record.code, scan_day.day))
         for (code, rule_id), (signal, trend) in closing.items():
             if (code, rule_id) not in pushed:
                 status = APPEARED if scan_day.evaluated(code) else NOT_EVALUATED
                 rows.append(_row(scan_day, code, infos, rule_id, signal.rule_name, signal.side, trend, status,
-                                 in_week=True, rule_changed=rule_changed, calculator=calculator))
+                                 in_week=True, rule_changed=rule_changed, calculator=calculator)
+                            | _index_columns(index_book, infos, code, scan_day.day))
 
     names = {rule.id: rule.name for rule in engine.trigger_rules}
     for row in rows:
@@ -287,6 +393,8 @@ def build_report(store: Store, stocks: Sequence[StockInfo], *, engine: Engine, t
         missing_days=tuple(day for day in trading_days if day not in {d.day for d in week}),
         changed_rule_days=tuple(d.day for d in week if d.run.rules_fingerprint != fingerprint),
         horizons=tuple(horizons), rule_names=names, rows=frame,
+        indices=tuple(index_book.week(index, period, trading_days) for index in MARKET_INDICES),
+        watchlist_week=_watchlist_week(book, infos, period, trading_days[-1] if trading_days else None),
     )
     logger.info("訊號成績單 %s ~ %s：推播 %d 天、交易日 %d 天，期間內訊號 %d 個，M7 上線以來推播的訊號 %d 個",
                 period.start, period.end, len(week), len(trading_days),
@@ -348,7 +456,18 @@ def _columns(horizons: Sequence[int]) -> list[str]:
     return ["date", "code", "name", "rule_id", "rule_name", "side", "trend", "status", "in_week", "pushed",
             "price", "substitute", "limit_locked", "close", "ret_close", "ret_week", "base_week", "excess_week",
             *(f"{key}_{n}" for n in horizons for key in ("ret", "base", "excess")),
-            "adjustment", "unadjusted", "rule_changed"]
+            "adjustment", "unadjusted", "rule_changed", "index_name", "index_trend", "index_source"]
+
+
+def _index_columns(book: IndexBook, infos: Mapping[str, StockInfo], code: str, day: date) -> dict:
+    """訊號當天所屬市場的指數與它的趨勢（R45）：上市看加權、上櫃看櫃買。已移出觀察清單的股票不知道市場。"""
+    info = infos.get(code)
+    if info is None:
+        return {"index_name": "", "index_trend": "", "index_source": NOT_IN_WATCHLIST}
+    index = INDEX_OF_MARKET[info.market]
+    trend, source = book.trend(index, day)
+    return {"index_name": index.name, "index_trend": trend.label if trend is not None else "",
+            "index_source": source}
 
 
 def _row(scan_day: ScanDay, code: str, infos: Mapping[str, StockInfo], rule_id: str, rule_name: str, side: Side,
@@ -416,6 +535,20 @@ def performance(rows: pd.DataFrame, key: int | str, rule_order: Sequence[str]) -
                           "win_rate": grouped[f"ret_{key}"].apply(lambda r: (r > 0).mean() * 100),
                           "excess": grouped[f"excess_{key}"].mean()})
     return table.reindex([r for r in rule_order if r in table.index])
+
+
+def market_performance(rows: pd.DataFrame, key: int | str) -> pd.DataFrame:
+    """依方向 × 訊號當天所屬市場指數的趨勢分組（R45），欄位同 performance；索引為（方向, 趨勢名稱），
+    依多方、空方與多頭、盤整、空頭、資料不足排列，只列出有完成持有的組。沒有指數資料的訊號不列入。"""
+    done = rows[rows["pushed"] & rows[f"ret_{key}"].notna() & (rows["index_trend"] != "")]
+    if done.empty:
+        return pd.DataFrame(columns=["count", "mean", "win_rate", "excess"])
+    grouped = done.groupby(["side", "index_trend"])
+    table = pd.DataFrame({"count": grouped.size(), "mean": grouped[f"ret_{key}"].mean(),
+                          "win_rate": grouped[f"ret_{key}"].apply(lambda r: (r > 0).mean() * 100),
+                          "excess": grouped[f"excess_{key}"].mean()})
+    order = [(side.value, trend.label) for side in Side for trend in INDEX_TREND_ORDER]
+    return table.reindex([group for group in order if group in table.index])
 
 
 @dataclass(frozen=True)
