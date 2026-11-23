@@ -70,7 +70,7 @@ def test_hits_are_grouped_by_industry_and_sorted_upstream_first() -> None:
         "  └ 多頭突破五日線紅K",
         "",
         "▍記憶體",
-        "2408 股2408  50  ▼1.2%｜盤整",
+        "2408 股2408  50  ▼1.3%｜盤整",                  # -1.25 四捨五入（10.3）
         "  └ 盤整長紅爆量過前高",
         "",
         "▍半導體",
@@ -296,6 +296,18 @@ def test_revenue_growth_format() -> None:
     assert "2383 股2383  123.5  ▲3.2%｜銅箔基板｜多頭｜營收年增 -1%（前 51%）" in text
 
 
+def test_stock_numbers_round_half_up() -> None:
+    # 尾數 5 一律進位（10.3）：原本依二進位取捨，0.25% 顯示成 0.2%、12.5% 顯示成 12%
+    snapshot = replace(SNAPSHOT, values={"2330": (0.125, 100), "2408": (-0.025, 1500)})
+    text = format_report(with_factor(report(
+        hit("2330", "半導體", "製造", "三線多排", change=0.25),
+        hit("2408", "記憶體", None, "三線空排", side=Side.SHORT, trend=Trend.BEAR, change=-2.25),
+        is_replay=False), snapshot=snapshot), INDUSTRIES)
+
+    assert "2330 股2330  123.5  ▲0.3%｜製造｜多頭｜營收年增 +13%（前 6%）" in text
+    assert "2408 股2408  123.5  ▼2.3%｜空頭｜營收年增 -3%（前 76%）" in text
+
+
 def test_stock_without_a_value_has_no_revenue_field_and_footer_explains_the_column() -> None:
     text = format_report(with_factor(report(
         hit("2330", "半導體", "製造", "三線多排"),
@@ -364,8 +376,10 @@ def test_index_lines_follow_the_title() -> None:
         (state(TAIEX, 100.0, 1.25, Trend.BULL, 3.04, "bull"), "加權 100.00 ▲1.25%｜多頭｜月線之上 3.0%｜三線多排"),
         (state(TAIEX, 100.0, 0.001, Trend.RANGE, 0.0), "加權 100.00 0.00%｜盤整｜月線上"),
         (state(TAIEX, 100.0, None, Trend.UNKNOWN, None), "加權 100.00｜資料不足"),
+        (state(TAIEX, 100.0, 1.125, Trend.BULL, 0.25, "bull"), "加權 100.00 ▲1.13%｜多頭｜月線之上 0.3%｜三線多排"),
+        (state(TAIEX, 100.0, -1.125, Trend.BEAR, -0.25, "bear"), "加權 100.00 ▼1.13%｜空頭｜月線之下 0.3%｜三線空排"),
     ],
-    ids=["below", "above", "flat", "no-data"],
+    ids=["below", "above", "flat", "no-data", "half-up", "half-up-negative"],
 )
 def test_index_line_fields(index_state: IndexState, line: str) -> None:
     lines = format_report(replace(report(), market=MarketReport(states=(index_state,))), INDUSTRIES).splitlines()

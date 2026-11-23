@@ -7,7 +7,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from screener.formatting import format_number
+from screener.formatting import format_number, round_half_up
 from screener.models import FactorSnapshot, Hit, IndexState, ScanReport, Side, SnapshotRead, SnapshotStatus
 
 _ELLIPSIS = "…"
@@ -127,7 +127,7 @@ _ALIGNMENT_LABELS = {"bull": "三線多排", "bear": "三線空排"}
 def _index_quote(state: IndexState) -> str:
     text = f"{state.index.name} {state.value:,.2f}"
     if state.change_pct is not None:
-        rounded = round(state.change_pct, 2)
+        rounded = round_half_up(state.change_pct, 2)
         text += f" ▲{rounded:.2f}%" if rounded > 0 else f" ▼{-rounded:.2f}%" if rounded < 0 else " 0.00%"
     return text
 
@@ -138,7 +138,7 @@ def _ma_gap(gap: float | None) -> str:
         return ""
     if gap == 0:
         return "月線上"
-    return f"月線之{'上' if gap > 0 else '下'} {abs(gap):.1f}%"
+    return f"月線之{'上' if gap > 0 else '下'} {round_half_up(abs(gap), 1):.1f}%"
 
 
 def _index_footer(report: ScanReport) -> list[str]:
@@ -213,12 +213,12 @@ def _revenue_growth(snapshot: FactorSnapshot | None, code: str) -> str:
     if snapshot is None or code not in snapshot.values:
         return ""
     value, rank = snapshot.values[code]
-    pct = round(value * 100)
+    pct = int(round_half_up(value * 100, 0))
     return f"營收年增 {f'{pct:+,d}%' if pct else '0%'}（前 {snapshot.percentile(rank)}%）"
 
 
 def _change(pct: float) -> str:
-    rounded = round(pct, 1)
+    rounded = round_half_up(pct, 1)
     if rounded > 0:
         return f"▲{rounded:.1f}%"
     if rounded < 0:

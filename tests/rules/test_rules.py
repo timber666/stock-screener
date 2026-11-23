@@ -177,6 +177,14 @@ def test_e2_shows_volume_ratio_to_two_decimals() -> None:
     assert signal is not None and "量比 1.46x" in signal.detail
 
 
+def test_e2_rounds_half_up() -> None:
+    # 實體 3.25%、量比 1.505：原本依二進位取捨，顯示成 3.2% 與 1.50x（10.3）
+    signal = E2.evaluate(e2_context(close=103.25, volume=1505))
+
+    assert signal is not None
+    assert signal.detail == "實體 3.3%，量比 1.51x，突破 40 日高 100"
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -224,6 +232,12 @@ def test_e6_triggers_on_long_black_below_prior_low() -> None:
     assert signal is not None
     assert (signal.rule_id, signal.rule_name, signal.side) == ("range_breakdown", "盤整長黑破前低", Side.SHORT)
     assert signal.detail == "實體 3.0%，跌破 40 日低 100"
+
+
+def test_e6_rounds_half_up() -> None:
+    signal = E6.evaluate(e6_context(close=96.75))                   # 實體 -3.25%
+
+    assert signal is not None and signal.detail == "實體 3.3%，跌破 40 日低 100"
 
 
 def test_e6_does_not_look_at_volume() -> None:
@@ -298,6 +312,18 @@ def test_e5_triggers_on_formation_day() -> None:
     assert signal is not None
     assert (signal.rule_name, signal.side) == ("三線空排", Side.SHORT)
     assert signal.detail == "MA5 98 < MA10 99 < MA20 99.5"
+
+
+def test_e5_detail_rounds_half_up() -> None:
+    # 6233 旺玖 2026-11-20 以前 20 日的收盤與 11/23 13:10 的現價：MA10 30.175、MA20 30.455。
+    # 原本推播顯示「MA10 30.18 < MA20 30.45」，尾數 5 一個進位、一個捨去（10.3）
+    closes = [26.85, 27.0, 28.1, 30.9, 32.0, 35.2, 31.7, 31.4, 30.2, 29.4, 31.45, 33.8, 35.25, 32.8, 35.0, 31.55,
+              30.9, 28.9, 26.05, 23.45, 24.05]
+
+    signal = E5.evaluate(make_context(make_bars(closes)))
+
+    assert signal is not None
+    assert signal.detail == "MA5 26.67 < MA10 30.18 < MA20 30.46"
 
 
 def test_e5_does_not_repeat_while_aligned() -> None:

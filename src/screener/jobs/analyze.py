@@ -9,6 +9,7 @@ from typing import TextIO
 from screener.analysis.context import bars_to_frame, build_context, pivot_window
 from screener.analysis.trend import basic_trend, closes_since_last_pivot, last_pivot
 from screener.config import AppConfig, TrendConfig
+from screener.formatting import round_half_up
 from screener.jobs import JobFailed, open_existing_store
 from screener.models import StockContext, Trend
 
@@ -75,4 +76,4 @@ def _break_detail(ctx: StockContext, basic: Trend) -> str:
 
 
 def _price(value: float) -> str:
-    return "—" if math.isnan(value) else f"{value:.2f}"
+    return "—" if math.isnan(value) else f"{round_half_up(value, 2):.2f}"

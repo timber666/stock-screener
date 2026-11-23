@@ -1,7 +1,7 @@
 """E6 range_breakdown：盤整長黑破前低（PROJECT_PLAN.md 5.3）。與 E2 對稱，但不看成交量。"""
 
 from screener.config import require
-from screener.formatting import format_number as num
+from screener.formatting import format_number as num, round_half_up
 from screener.models import Side, Signal, StockContext
 from screener.rules.base import TriggerRule, register_rule
 from screener.rules.conditions import body_pct, is_long_black, prior_low
@@ -27,4 +27,6 @@ class RangeBreakdown(TriggerRule):
             return None
         if not is_long_black(ctx, self.min_body_pct):
             return None
-        return self.signal(f"實體 {-body_pct(ctx):.1f}%，跌破 {self.low_lookback_days} 日低 {num(low)}")
+        return self.signal(
+            f"實體 {round_half_up(-body_pct(ctx), 1):.1f}%，跌破 {self.low_lookback_days} 日低 {num(low)}"
+        )

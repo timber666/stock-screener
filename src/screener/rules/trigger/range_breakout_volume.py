@@ -1,7 +1,7 @@
 """E2 range_breakout_volume：盤整長紅爆量過前高（PROJECT_PLAN.md 5.3）。"""
 
 from screener.config import require
-from screener.formatting import format_number as num
+from screener.formatting import format_number as num, round_half_up
 from screener.models import Side, Signal, StockContext
 from screener.rules.base import TriggerRule, register_rule
 from screener.rules.conditions import body_pct, is_long_red, is_volume_spike, prior_high, volume_ratio
@@ -31,6 +31,6 @@ class RangeBreakoutVolume(TriggerRule):
         if not (is_long_red(ctx, self.min_body_pct) and is_volume_spike(ctx, self.volume_ratio)):
             return None
         return self.signal(
-            f"實體 {body_pct(ctx):.1f}%，量比 {volume_ratio(ctx):.2f}x，"
+            f"實體 {round_half_up(body_pct(ctx), 1):.1f}%，量比 {round_half_up(volume_ratio(ctx), 2):.2f}x，"
             f"突破 {self.high_lookback_days} 日高 {num(high)}"
         )
