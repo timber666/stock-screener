@@ -286,9 +286,11 @@ class Secrets:
     discord_research_webhook_url: str | None    # 研究的定期報告（D43）
 
 
-def load_config(config_dir: Path) -> AppConfig:
+def load_config(config_dir: Path, *, settings: Settings | None = None) -> AppConfig:
+    """settings：已經載入的 settings.yaml。CLI 先載入它，watchlist.yaml、rules.yaml 有錯時才能寫入 log
+    並推送錯誤通知（PROJECT_PLAN.md 7.2 第 8 步、D62）。"""
     return AppConfig(
-        settings=_load_settings(config_dir / "settings.yaml"),
+        settings=load_settings(config_dir / "settings.yaml") if settings is None else settings,
         watchlist=_load_watchlist(config_dir / "watchlist.yaml"),
         rules=load_rules(config_dir / "rules.yaml"),
     )
@@ -324,7 +326,7 @@ def rules_fingerprint(rules: RulesConfig) -> str:
 
 # --- settings.yaml ----------------------------------------------------------
 
-def _load_settings(path: Path) -> Settings:
+def load_settings(path: Path) -> Settings:
     data = _read_yaml(path)
     where = path.name
     check_keys(data, {"db_path", "log_dir", "snapshot_dir", "backfill_days", "finmind", "mis", "discord",

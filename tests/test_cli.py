@@ -315,7 +315,7 @@ def read_log(config_dir: Path) -> str:
     log_files = list((config_dir.parent / "logs").glob("screener-*.log"))
     assert len(log_files) == 1
     log_text = log_files[0].read_text(encoding="utf-8")
-    assert "觀察清單" in log_text
+    assert "log 寫入" in log_text
     return log_text
 
 
@@ -392,6 +392,37 @@ def test_rules_error_also_sends_error_notification(config_dir: Path, webhook: ty
 
     (message,) = webhook.sent
     assert message.startswith("❌ 盤中選股執行失敗（") and "設定檔錯誤" in message
+
+
+@pytest.mark.parametrize(("command", "title"), [("scan", "❌ 盤中選股執行失敗（"), ("update", "❌ 盤後更新執行失敗（")])
+def test_watchlist_error_sends_error_notification(config_dir: Path, webhook: type[FakeWebhook],
+                                                  command: str, title: str) -> None:
+    # 排程執行時終端的輸出沒有人看得到：觀察清單有錯時要寫入 log 並推送錯誤通知（D62）
+    watchlist = read_yaml(config_dir / "watchlist.yaml")
+    code = watchlist["stocks"][0]["code"]
+    watchlist["stocks"][0]["code"] = int(code)          # 代號少了引號
+    write_yaml(config_dir / "watchlist.yaml", watchlist)
+
+    assert main(["--config-dir", str(config_dir), command]) == EXIT_CONFIG_ERROR
+
+    (message,) = webhook.sent
+    assert message.startswith(title)
+    assert f'股票代號請加引號，例如 "{code}"' in message
+    assert "觀察清單有 1 個錯誤" in read_log(config_dir)
+
+
+def test_settings_error_is_only_printed(config_dir: Path, webhook: type[FakeWebhook],
+                                        capsys: pytest.CaptureFixture[str]) -> None:
+    # settings.yaml 有錯時讀不到 log 與 Discord 的設定，只能印在終端（D62）
+    settings = read_yaml(config_dir / "settings.yaml")
+    settings["mis"]["batch_sise"] = settings["mis"].pop("batch_size")
+    write_yaml(config_dir / "settings.yaml", settings)
+
+    assert main(["--config-dir", str(config_dir), "scan"]) == EXIT_CONFIG_ERROR
+
+    assert webhook.sent == []
+    assert "設定檔錯誤：settings.yaml > mis：未知的欄位 `batch_sise`" in capsys.readouterr().err
+    assert not (config_dir.parent / "logs").exists()
 
 
 def test_unexpected_error_notification_names_the_exception(

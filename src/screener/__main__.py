@@ -16,7 +16,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from screener.config import (AppConfig, ConfigError, DiscordSettings, ResearchConfig, Secrets, load_backtest_config,
-                             load_config, load_research_config, load_rules, load_secrets)
+                             load_config, load_research_config, load_rules, load_secrets, load_settings)
 from screener.jobs import JobFailed, analyze, daily_update, intraday_scan
 from screener.logging_setup import setup_logging
 from screener.notify.base import Notifier, NotifyError
@@ -284,24 +284,28 @@ def _parse_date(value: str) -> date:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    # 先只載入 settings.yaml：有了 log 與 Discord 的設定，其他設定檔有錯時才能記錄並推送錯誤通知（D62）。
+    # settings.yaml 本身有錯時兩者都沒有，只能印在終端。
     try:
-        config = load_config(args.config_dir)
+        settings = load_settings(args.config_dir / "settings.yaml")
     except ConfigError as exc:
         print(f"設定檔錯誤：{exc}", file=sys.stderr)
         return EXIT_CONFIG_ERROR
 
-    log_file = setup_logging(config.settings.log_dir, verbose=args.verbose)
-    logger.info("執行 %s，觀察清單 %d 檔，log 寫入 %s", args.command, len(config.watchlist.stocks), log_file)
+    log_file = setup_logging(settings.log_dir, verbose=args.verbose)
+    logger.info("執行 %s，log 寫入 %s", args.command, log_file)
     started_at = datetime.now()
 
     secrets = load_secrets(ENV_FILE)
     try:
-        notifier = _notifier(args, config.settings.discord, secrets)
+        notifier = _notifier(args, settings.discord, secrets)
     except ConfigError as exc:
         logger.error("設定錯誤：%s", exc)
         return EXIT_CONFIG_ERROR
 
     try:
+        config = load_config(args.config_dir, settings=settings)
+        logger.info("觀察清單 %d 檔", len(config.watchlist.stocks))
         if args.command == "update":
             daily_update.run(config, secrets, since=args.since)
         elif args.command == "scan":
@@ -312,7 +316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _run_realtime(args, config)
         else:
             _run_research(args, config, secrets, notifier)
-    except ConfigError as exc:                 # 例：rules.yaml 的規則 id 或參數錯誤，建立規則時才會發現
+    except ConfigError as exc:                 # 例：watchlist.yaml、rules.yaml 有錯，或規則 id、參數錯誤（建立規則時才會發現）
         logger.error("設定檔錯誤：%s", exc)
         _notify_failure(notifier, args, started_at, f"設定檔錯誤：{exc}", log_file)
         return EXIT_CONFIG_ERROR
