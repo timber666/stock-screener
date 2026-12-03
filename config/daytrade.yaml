@@ -1,5 +1,5 @@
 # 當沖的設定（REALTIME_PLAN.md 第 2 節、4.2）。只有即時系統讀取。
-# M12 只有 K 棒與四條線的參數；當沖規則之後加入（Q2），顏色在看盤網頁（M15）加入。
+# K 棒與四條線的參數（M12）、當沖回測與 D52 的研究（M13）；使用者的當沖規則之後加入（Q2），顏色在看盤網頁（M15）加入。
 
 session:
   open: "09:00"          # 第一根 K 棒的開始時間；3 分、5 分 K 從這裡對齊（2.1）
@@ -9,3 +9,40 @@ session:
 moving_averages:    # 3MA、5MA（2.2）：bar_minutes 分 K 最近 period 根收盤價的簡單平均，延續前一交易日
   - { id: ma3, bar_minutes: 3, period: 3 }    # 藍線
   - { id: ma5, bar_minutes: 5, period: 5 }    # 金線
+
+backtest:           # 當沖回測 rt-backtest（7.2 第 6 點，L21、L22）
+  max_entries_per_day: 1          # 同一檔同一天最多進場幾次
+  last_entry: "13:24"             # 最晚在這一根 1 分 K 的開盤進場：收盤集合競價期間沒有連續成交
+  exit_time: "13:30"              # 強制平倉：這一根（或之後第一根有成交的）的開盤價；13:30 那根就是收盤價
+  trade_amount: 100000            # 每筆交易的金額（元）：只用來算最低手續費，不取整張
+  commission_pct: 0.1425          # 手續費，買賣各一次
+  commission_discount: 0.28       # 手續費折扣（D53）
+  min_commission: 20              # 每筆最低手續費（元）
+  tax_pct: 0.15                   # 現股當沖證交稅（2017-04-28 起減半，延長到 2027-12-31），賣出時收
+  slippage_ticks: [0, 1, 2]       # 進場、平倉各往不利的方向移幾個升降單位，三種都列出
+  validation_start: 2025-01-01    # 驗證段的第一天；之前是觀察段（D32）
+  entry_periods: ["09:30", "10:00", "11:00", "12:00", "13:00"]   # 依進場時段統計的分界
+  few_bars: 30                    # 當天 1 分 K 少於這個數的交易另外列出（處置股的分盤交易只有零星的幾根）
+
+# 當沖規則（realtime/rules 的註冊表，同 PROJECT_PLAN.md 10.2）：rt-backtest 跑 enabled 的規則，--rules 可指定任何一條。
+# ma_value：3MA、5MA 用走完的值（completed）或即時值（live）（2.4、Q12）。使用者的規則在 Q2 之後加入（L23）。
+rules:
+  - id: early_volume              # 早盤量（7.2 第 7 點）：跳空、盤整且站上月線、早盤量 ≥ 昨量的 min_ratio 倍
+    enabled: false
+    ma_value: completed
+    params: { gap: prev_high, checkpoint: "09:10", min_ratio: 1.0, trend: range_above_ma, ma: 20 }
+
+studies:            # D52 的兩個研究 rt-volume（7.2 第 7 點）
+  early_volume:
+    gap_pct: 3.0                  # 開盤漲幅（相對參考價）≥ 3% 一組；另一組是開盤 > 昨高
+    trend_ma: 20                  # 站上月線：開盤 > MA20（同 rules.yaml 的 above_ma20），趨勢用開盤當下的暫定 K 棒
+    checkpoints: ["09:05", "09:10", "09:15", "09:30"]   # 早盤量算到這個時間之前，在這一根的開盤進場
+    ratios: [1, 2, 3]             # 早盤量 ÷ 昨量：< 1、≥ 1、≥ 2、≥ 3 倍
+    horizons: [1, 5, 20]          # 當天收盤到之後第幾個交易日收盤的超額報酬
+    case: { code: "2486", date: 2026-01-23, minutes: 30 }   # 一詮的案例（L20）：列出開盤後幾分鐘的 1 分 K
+  volume_curve:
+    groups: 3                     # 依前 turnover_days 個交易日的平均成交值分幾組（每天依排名分組）
+    turnover_days: 20
+    key_times: ["09:05", "09:30", "10:00", "11:00", "12:00", "13:00", "13:10", "13:25"]   # 累積量算到這個時間之前
+    estimate_at: "13:10"          # 預估全日量的時點：13:10 的 scan
+    volume_ratio: 1.3             # 爆量：今日量 ≥ 昨量 × 1.3（同 13:10 的 scan，D29）

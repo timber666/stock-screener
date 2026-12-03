@@ -1,6 +1,6 @@
 # 台股技術面盤中選股系統：專案規劃書
 
-> 版本：v0.45（2026-12-04）｜狀態：開發中（M0–M7 完成；多方的進場規則已接到推播標示（5.5），進出場規則用於交易回測（5.4、`RESEARCH_PLAN.md` 4.2），空方的進出場先不做（D55）；M8 全市場資料完成，見 `RESEARCH_PLAN.md` 4.3；M9 單因子研究完成，見 `RESEARCH_PLAN.md` 4.4、4.5；M10 組合回測與模擬組合完成，見 `RESEARCH_PLAN.md` 4.6；M11 回饋到每日選股完成：推播顯示營收年增（D57、D58）；交易回測的因子挑選沒有一致的改善，因子不成為篩選規則，見 `RESEARCH_PLAN.md` 4.7、R43；M12 起的盤中即時系統：M12 Shioaji 接入與實測完成，見 `REALTIME_PLAN.md` 7.1、D59；M13 盤中資料研究實作中，見 `REALTIME_PLAN.md` 7.2；推播與成績單顯示大盤指數：實作完成、待合併，見 14.3、D60）
+> 版本：v0.46（2026-12-04）｜狀態：開發中（M0–M7 完成；多方的進場規則已接到推播標示（5.5），進出場規則用於交易回測（5.4、`RESEARCH_PLAN.md` 4.2），空方的進出場先不做（D55）；M8 全市場資料完成，見 `RESEARCH_PLAN.md` 4.3；M9 單因子研究完成，見 `RESEARCH_PLAN.md` 4.4、4.5；M10 組合回測與模擬組合完成，見 `RESEARCH_PLAN.md` 4.6；M11 回饋到每日選股完成：推播顯示營收年增（D57、D58）；交易回測的因子挑選沒有一致的改善，因子不成為篩選規則，見 `RESEARCH_PLAN.md` 4.7、R43；M12 起的盤中即時系統：M12 Shioaji 接入與實測完成，見 `REALTIME_PLAN.md` 7.1、D59；M13 盤中資料研究實作完成、待合併，見 `REALTIME_PLAN.md` 7.2；推播與成績單顯示大盤指數：實作完成、待合併，見 14.3、D60）
 >
 > 本文件是每日選股系統與共用部分的單一事實來源；研究功能（M7 起）的規劃在 `RESEARCH_PLAN.md`，盤中即時系統（M12 起）的規劃在 `REALTIME_PLAN.md`，三者的邊界見 10.4。實作前請完整閱讀。標記「⚠️ 待確認」的項目是使用者尚未拍板的決定：請採用文中預設值，並保持可在設定檔調整，不要自行改變規則語意。已拍板的決定記錄在第 15 節，不需要再次詢問。
 
@@ -734,7 +734,7 @@ class ExitRule(Rule):          # 出場規則（5.4）：只用於交易回測
 - 每日系統、共用模組與研究程式都不匯入即時系統的程式（`src/screener/realtime/`）。
 - 即時系統的設定（`realtime.yaml`、`daytrade.yaml`）、資料（`realtime.db`、`intraday.db`、錄製檔）、套件（選用依賴群組 `realtime`）與排程都分開；可以唯讀 `screener.db` 的日 K，不寫入。
 - 13:10 的 `scan` 繼續用 MIS，不依賴 Shioaji。
-- 即時系統的指令（M12：`rt-probe`、`rt-record`、`rt-bars`；M13：`rt-backfill`、`rt-check`）在執行時才匯入；shioaji 只裝在另一個虛擬環境 `.venv-realtime`，排程用的 `.venv` 不安裝（`REALTIME_PLAN.md` L14）。
+- 即時系統的指令（M12：`rt-probe`、`rt-record`、`rt-bars`；M13：`rt-backfill`、`rt-check`、`rt-backtest`、`rt-volume`）在執行時才匯入；shioaji 只裝在另一個虛擬環境 `.venv-realtime`，排程用的 `.venv` 不安裝（`REALTIME_PLAN.md` L14）。
 - 以測試確認（`tests/test_cli.py`）：另開一個行程執行 `update`、`scan --dry-run`、`scan --replay --dry-run` 後，`shioaji`、`screener.realtime` 與即時系統指令的 job 都沒有被載入；`realtime.yaml`、`daytrade.yaml` 不存在或寫錯時，`update`、`scan` 照常執行。測試中 `import shioaji` 一律失敗（`tests/conftest.py`），不會連到 Shioaji。
 
 ---
@@ -869,7 +869,14 @@ stock-screener/
 │   │   ├── recorder.py        # 錄製檔（data/ticks/YYYY-MM-DD.jsonl.gz）的寫入與讀取
 │   │   ├── intraday.py        # intraday.db（歷史 1 分 K、查過的股日、查詢紀錄）的讀寫（M13）
 │   │   ├── backfill.py        # 回補的規劃：起點、要查的股日、區間與順序、流量的預估（M13，純函式）
-│   │   └── quality.py         # 品質檢查：1 分 K 合起來和日 K 比對（M13，純函式）
+│   │   ├── quality.py         # 品質檢查：1 分 K 合起來和日 K 比對（M13，純函式）
+│   │   ├── exclusions.py      # 研究與回測排除的股日（M13，REALTIME_PLAN.md L26、L27）
+│   │   ├── lines.py           # 四條線的歷史值：每根 1 分 K 走完時的值（M13，純函式）
+│   │   ├── daydata.py         # 一個股日的資料與規則看得到的範圍（M13）
+│   │   ├── stockdays.py       # 從 intraday.db 與 screener.db（唯讀）讀出每個股日（M13）
+│   │   ├── rules/             # 當沖規則的註冊表（M13）：base.py、early_volume.py
+│   │   ├── simulate.py        # 當沖回測的成交、出場、成本與統計（M13，純函式）
+│   │   └── volume_study.py    # D52 的研究：早盤量、量能曲線（M13，純函式）
 │   └── jobs/
 │       ├── daily_update.py
 │       ├── corporate_events.py  # 抓取除權息與公司行動、對照官方參考價
@@ -887,7 +894,9 @@ stock-screener/
 │       ├── rt_record.py       # 盤中錄製（M12）
 │       ├── rt_bars.py         # 組 K 棒、算四條線與三方對照（M12）
 │       ├── rt_backfill.py     # 回補歷史 1 分 K 到 intraday.db（M13）
-│       ├── rt_check.py        # 1 分 K 的品質檢查（M13）
+│       ├── rt_check.py        # 1 分 K 的品質檢查與排除清單（M13）
+│       ├── rt_backtest.py     # 當沖回測（M13）
+│       ├── rt_volume.py       # D52 的研究：早盤量、量能曲線（M13）
 │       └── analyze.py         # 工具指令：輸出轉折點與趨勢
 ├── scripts/
 │   └── register_tasks.ps1     # 在 Windows 工作排程器註冊 scan、update、weekly、market、portfolio、snapshot（第 14 節）
@@ -943,7 +952,9 @@ python -m screener rt-record                           # 盤中錄製：開盤�
 python -m screener rt-bars --date 2026-11-18 --source ticks  # 組 K 棒、算四條線，輸出和台股大學堂對照用的清單
 python -m screener rt-backfill                         # 回補歷史 1 分 K 到 intraday.db，當天的流量到 450 MB 停止（REALTIME_PLAN.md 7.2）
 python -m screener rt-backfill --dry-run               # 只列出要查的區間與預估流量，不登入
-python -m screener rt-check                            # 1 分 K 合起來和 screener.db 的日 K 比對，輸出品質報告
+python -m screener rt-check                            # 1 分 K 合起來和 screener.db 的日 K 比對，輸出品質報告與排除清單
+python -m screener rt-backtest --rules early_volume    # 當沖回測：daytrade.yaml 的規則（REALTIME_PLAN.md 7.2 第 6 點）
+python -m screener rt-volume                           # D52 的研究：早盤量與量能曲線（REALTIME_PLAN.md 7.2 第 7 點）
 ```
 
 `--replay` 與 `--dry-run` 是獨立旗標。回放模式以資料庫中該日（含）以前的日 K 建立 StockContext，該日 K 棒視為「今日」（`is_tentative = false`）；不呼叫 MIS，因此不做交易日與一致性檢查。未加 `--dry-run` 時照常推播，標題標示「回放」（第 11 節）。
@@ -977,7 +988,7 @@ python -m screener rt-check                            # 1 分 K 合起來和 sc
 | M7–M11 | 研究功能：訊號紀錄與追蹤、全市場資料、單因子研究、組合回測與模擬組合、回饋到每日選股 | 見 `RESEARCH_PLAN.md` 第 4 節 | M7 完成（2026-11-07，`RESEARCH_PLAN.md` 4.1）；M8 完成（2026-11-08，4.3）；M9 完成（2026-11-08，4.4、4.5）；M10 完成（2026-11-14，4.6）；M11 完成（2026-11-11，4.7） |
 | — | 交易回測：模擬 5.4、5.5 的進出場，含挑選與部位上限 | 見 `RESEARCH_PLAN.md` 4.2 | 完成（2026-11-07，D56） |
 | — | 大盤指數：推播與成績單顯示加權、櫃買指數，只用於顯示 | 見 14.3、`RESEARCH_PLAN.md` 4.1 | 實作完成（2026-11-21，D60），待合併後的交易日確認 |
-| M12–M16 | 盤中即時系統：Shioaji 接入與實測、盤中資料研究、即時服務、看盤網頁、下單（待使用者決定） | 見 `REALTIME_PLAN.md` 第 7 節 | M12 完成（2026-11-19，`REALTIME_PLAN.md` 7.1）；M13 實作中（全面回補 2026-12-03 完成、全面品質檢查完成，`REALTIME_PLAN.md` 7.2）；M14–M16 未開始 |
+| M12–M16 | 盤中即時系統：Shioaji 接入與實測、盤中資料研究、即時服務、看盤網頁、下單（待使用者決定） | 見 `REALTIME_PLAN.md` 第 7 節 | M12 完成（2026-11-19，`REALTIME_PLAN.md` 7.1）；M13 實作完成、待第二次合併（回補、品質檢查、回測工具、D52 的研究，`REALTIME_PLAN.md` 7.2）；M14–M16 未開始 |
 
 M4、M5 的驗證：
 
@@ -1320,6 +1331,7 @@ M13 目前在等回補完成（`REALTIME_PLAN.md` 7.2、L19），這段期間不
 
 ## 16. 變更紀錄
 
+- v0.46（2026-12-04）：M13 第二階段（`REALTIME_PLAN.md` v0.8、7.2 第 5～7 點）：即時系統的指令新增 `rt-backtest`（當沖回測）、`rt-volume`（D52 的早盤量與量能曲線），`realtime/` 新增 `exclusions.py`、`lines.py`、`daydata.py`、`stockdays.py`、`rules/`、`simulate.py`、`volume_study.py`（第 12 節、10.4 的即時系統邊界與測試）。共用的 `data/db.py` 的 `SqlitePriceStore` 加上 `readonly=True`：以唯讀開啟既有的 `screener.db`（不建立、不建表），供即時系統讀日 K 與除權息、減資；每日系統的用法不變。每日的 `scan`、`update`、規則、設定與推播內容都沒有改變。
 - v0.45（2026-12-04）：第 14 節 M13 的狀態：全面回補完成、全面品質檢查完成（`REALTIME_PLAN.md` v0.7、7.2 的結果，L26、L27）。暫時的排程 `stock-screener-rt-backfill` 留到 M13 第二次合併後刪除。程式、規則、設定與推播內容都沒有改變。
 - v0.44（2026-11-26）：新增 D62：`watchlist.yaml`、`rules.yaml` 有錯時寫入 log 並推送錯誤通知；CLI 先載入 `settings.yaml`，只有它本身有錯時才只印在終端（7.2 第 8 步）。`config.py` 的 `load_settings` 改為公開，`load_config` 可傳入已載入的 settings。規則、設定值與推播內容都沒有改變。
 - v0.43（2026-11-23）：顯示的數字一律四捨五入（10.3、D61）。`formatting.py` 新增 `round_half_up`，推播的價格、漲跌幅、相對月線、營收年增，規則明細（均線、前高、前低、實體、量比）與 `analyze` 都改用它；原本尾數 5 依二進位的實際值取捨，例：6233 旺玖 11/23 的 MA20 30.455 顯示成 30.45。觸發規則、趨勢、進場標示與規則檔指紋都沒有改變。

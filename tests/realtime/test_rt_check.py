@@ -140,6 +140,21 @@ def test_rt_check_writes_report_and_detail_csvs(setup) -> None:
     assert "開高低收不一致 1、量的比例超出範圍 2、缺漏 3；還沒回補 1 個股日" in out.getvalue()
 
 
+def test_rt_check_writes_exclusions_only_when_checking_all_stocks(setup) -> None:
+    # L26：11-13 收盤不同（當天只有 1 檔，未達 5 檔，不是整天排除）；只檢查部分股票時不更新排除清單
+    config, realtime, daytrade = setup
+
+    out_dir = rt_check.run(config, realtime, daytrade, codes=[CODE], out=io.StringIO())
+    assert not (out_dir / "excluded.csv").exists()
+    assert "沒有更新 excluded.csv" in (out_dir / "report.md").read_text(encoding="utf-8")
+
+    out_dir = rt_check.run(config, realtime, daytrade, out=io.StringIO())
+    excluded = pd.read_csv(out_dir / "excluded.csv", dtype={"code": str})
+    assert excluded.values.tolist() == [[CODE, "2026-11-13", "all", "開高低收不一致"]]
+    assert "研究與回測排除 1 個股日：一天 5 檔以上開高低收不一致的 0 天整天排除" in \
+        (out_dir / "report.md").read_text(encoding="utf-8")
+
+
 def test_rt_check_starts_at_listing_date(setup) -> None:
     # 不是轉市場的股票：上市櫃日（11-19）之前是興櫃交易，不回補也不檢查（L25）；只剩 11-19（還沒回補）與 11-20（沒有日 K）
     config, realtime, daytrade = setup

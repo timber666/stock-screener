@@ -27,6 +27,8 @@ from screener.config import AppConfig
 from screener.jobs import JobFailed
 from screener.realtime.backfill import first_day
 from screener.realtime.config import DaytradeConfig, RealtimeConfig
+from screener.realtime.exclusions import ALL, VOLUME, Exclusion, find_exclusions, write_exclusions
+from screener.realtime.exclusions import FILE_NAME as EXCLUSIONS_FILE
 from screener.realtime.intraday import EMPTY, FAILED, OK, FetchRecord, IntradayStore
 from screener.realtime.quality import COMPARED, DAILY_COLUMNS, NO_DAILY, NO_DATA, NOT_FETCHED, check_stock
 
@@ -54,8 +56,9 @@ def run(config: AppConfig, realtime: RealtimeConfig, daytrade: DaytradeConfig, *
     except FileNotFoundError as exc:
         raise JobFailed(str(exc)) from exc
     with store, closing(_open_readonly(config.settings.db_path)) as daily_db:
-        listings = {code: date.fromisoformat(day) for code, day in daily_db.execute(
-            "SELECT code, listed_on FROM listings")}
+        rows = daily_db.execute("SELECT code, market, listed_on FROM listings").fetchall()
+        listings = {code: date.fromisoformat(day) for code, _, day in rows}
+        markets = {code: market for code, market, _ in rows}
         fetched = store.fetched_days()
         frames = []
         for code in selected:
@@ -77,11 +80,24 @@ def run(config: AppConfig, realtime: RealtimeConfig, daytrade: DaytradeConfig, *
     for name, frame in tables.items():
         frame.reindex(columns=_CSV_COLUMNS + (["problem"] if "problem" in frame else [])).to_csv(
             out_dir / f"{name}.csv", index=False, encoding="utf-8")
-    text = _report(days, tables, log, selected, realtime, now or datetime.now())
+    excluded = None
+    if codes is None:       # 一天幾檔不一致要看全部股票（L26）；只檢查部分股票時不更新排除清單
+        excluded = _exclusions(days, tables["ohlc_mismatch"], markets, realtime)
+        write_exclusions(out_dir / EXCLUSIONS_FILE, excluded)
+    text = _report(days, tables, log, selected, realtime, now or datetime.now(), excluded)
     (out_dir / "report.md").write_text(text, encoding="utf-8")
     out.write(_console_summary(days, tables) + f"輸出：{out_dir}\n")
     logger.info("rt-check 輸出到 %s", out_dir)
     return out_dir
+
+
+def _exclusions(days: pd.DataFrame, mismatch: pd.DataFrame, markets: dict[str, str],
+                realtime: RealtimeConfig) -> list[Exclusion]:
+    compared = days[days["status"] == COMPARED] if not days.empty else days
+    return find_exclusions(
+        ((code, date.fromisoformat(day)) for code, day in zip(compared.get("code", []), compared.get("date", []))),
+        ((code, date.fromisoformat(day)) for code, day in zip(mismatch.get("code", []), mismatch.get("date", []))),
+        realtime.check.exclude_day_mismatches, markets, realtime.check.volume_exclusions)
 
 
 def _open_readonly(db_path: Path) -> sqlite3.Connection:
@@ -123,7 +139,7 @@ def _console_summary(days: pd.DataFrame, tables: dict[str, pd.DataFrame]) -> str
 
 
 def _report(days: pd.DataFrame, tables: dict[str, pd.DataFrame], log: Sequence[FetchRecord], codes: Sequence[str],
-            realtime: RealtimeConfig, now: datetime) -> str:
+            realtime: RealtimeConfig, now: datetime, excluded: Sequence[Exclusion] | None = None) -> str:
     listed = realtime.check.listed
     ratio_min = realtime.check.volume_ratio_min
     with_daily = days[days["status"] != NO_DAILY] if not days.empty else days
@@ -214,7 +230,25 @@ def _report(days: pd.DataFrame, tables: dict[str, pd.DataFrame], log: Sequence[F
     lines.append(f"- 回傳了不在日 K 的日子（沒有寫入）：{len(notes):,} 次")
     for record in notes[:listed]:
         lines.append(f"  - {record.code} {record.start}～{record.end}：{record.note}")
+    lines += ["", "## 排除（L26、L27）", "", *_exclusion_lines(excluded, realtime)]
     return "\n".join(lines) + "\n"
+
+
+def _exclusion_lines(excluded: Sequence[Exclusion] | None, realtime: RealtimeConfig) -> list[str]:
+    if excluded is None:
+        return [f"只檢查了部分股票（--codes），沒有更新 {EXCLUSIONS_FILE}：一天幾檔不一致要看全部股票。"]
+    whole = [e for e in excluded if e.scope == ALL and e.reason.startswith("當天")]
+    single = [e for e in excluded if e.scope == ALL and not e.reason.startswith("當天")]
+    volume = [e for e in excluded if e.scope == VOLUME]
+    days = sorted({e.date for e in whole})
+    lines = [f"研究與回測排除 {len(whole) + len(single):,} 個股日：一天 {realtime.check.exclude_day_mismatches} 檔以上"
+             f"開高低收不一致的 {len(days)} 天整天排除（{len(whole):,} 個股日），加上其他日子不一致的 {len(single):,} 個股日。"
+             f"用到量的研究另外排除 {len(volume):,} 個股日（明細：{EXCLUSIONS_FILE}）。", ""]
+    if days:
+        lines.append("整天排除的日子：" + "、".join(day.isoformat() for day in days) + "。")
+    for rule in realtime.check.volume_exclusions:
+        lines.append(f"- 只排除量：{rule.market} {rule.start}～{rule.end}（{rule.reason}）")
+    return lines
 
 
 def _ohlc(row: object, prefix: str) -> str:

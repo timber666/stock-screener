@@ -53,3 +53,13 @@ check:                          # rt-check（7.2 第 4 點）：1 分 K 合起�
   output_dir: data/realtime/check
   volume_ratio_min: 0.8         # 1 分 K 的量 ÷ 日 K 的量低於這個比例的股日列出明細（日 K 含零股、盤後定價、鉅額交易，D21）
   listed: 20                    # 報告中每一類最多列出幾筆，全部的明細在 CSV
+  # 研究與回測排除的股日（L26）：rt-check 寫成 excluded.csv，rt-backtest、rt-volume 讀取
+  exclude_day_mismatches: 5     # 一天有這麼多檔以上開高低收不一致時整天排除（Shioaji 那天整個市場少了成交）
+  volume_exclusions:            # 只在用到量的研究（rt-volume）排除（L27）；market 為 tse 上市、otc 上櫃
+    - { market: otc, start: 2022-07-20, end: 2022-10-18, reason: "Shioaji 的 13:30 那根量約平常的 3 倍" }
+
+backtest:                       # rt-backtest（7.2 第 6 點）：每條規則一個子目錄
+  output_dir: data/realtime/backtest
+
+volume:                         # rt-volume（7.2 第 7 點）：早盤量與量能曲線
+  output_dir: data/realtime/volume

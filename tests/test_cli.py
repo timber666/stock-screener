@@ -39,7 +39,26 @@ RESEARCH_MODULES = ("plotly", "screener.backtest", "screener.research", "screene
                     "screener.jobs.portfolio_backtest", "screener.jobs.portfolio_track", "screener.jobs.factor_snapshot")
 # 盤中即時系統（REALTIME_PLAN.md 4.2 規則 1、5）：shioaji 只裝在 .venv-realtime，排程的環境沒有
 REALTIME_MODULES = ("shioaji", "screener.realtime", "screener.jobs.rt_probe", "screener.jobs.rt_record",
-                    "screener.jobs.rt_bars", "screener.jobs.rt_backfill", "screener.jobs.rt_check")
+                    "screener.jobs.rt_bars", "screener.jobs.rt_backfill", "screener.jobs.rt_check",
+                    "screener.jobs.rt_backtest", "screener.jobs.rt_volume")
+# 研究程式（REALTIME_PLAN.md 4.2 規則 1）：即時系統不匯入，還原因子、漲跌停價用共用的 analysis/
+RESEARCH_CODE = ("screener.backtest", "screener.research", "screener.jobs.backtest", "screener.jobs.trade_backtest",
+                 "screener.jobs.signal_report", "screener.jobs.factor_report", "screener.jobs.portfolio_backtest",
+                 "screener.jobs.portfolio_track", "screener.jobs.market_update", "screener.jobs.market_check",
+                 "screener.jobs.factor_snapshot")
+
+_IMPORT_REALTIME = """
+import importlib, pkgutil, sys
+import screener.realtime, screener.realtime.rules
+for package in (screener.realtime, screener.realtime.rules):
+    for info in pkgutil.iter_modules(package.__path__):
+        if info.name != "shioaji_source" or importlib.util.find_spec("shioaji"):
+            importlib.import_module(f"{package.__name__}.{info.name}")
+for name in ("rt_backfill", "rt_check", "rt_backtest", "rt_volume", "rt_bars", "rt_probe", "rt_record"):
+    if name in ("rt_check", "rt_backtest", "rt_volume") or importlib.util.find_spec("shioaji"):
+        importlib.import_module(f"screener.jobs.{name}")
+print(",".join(p for p in sys.argv[1:] if any(m == p or m.startswith(p + ".") for m in sys.modules)))
+"""
 
 _LOADED_RESEARCH_MODULES = """
 import sys
@@ -65,6 +84,17 @@ def test_daily_commands_do_not_load_research_or_realtime_code(config_dir: Path, 
     )
 
     assert result.stdout.split("\n")[0] == f"{EXIT_OK} "      # update 成功，且沒有載入任何研究模組
+
+
+def test_realtime_code_does_not_load_research_code(tmp_path: Path) -> None:
+    # REALTIME_PLAN.md 4.2 規則 1：即時系統（realtime/ 與 rt- 指令）不匯入研究程式。沒有 shioaji 的環境略過要 shioaji 的模組。
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO_ROOT / "src"), env.get("PYTHONPATH")]))
+    env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run([sys.executable, "-c", _IMPORT_REALTIME, *RESEARCH_CODE], cwd=tmp_path,
+                            capture_output=True, text=True, encoding="utf-8", env=env, check=True)
+
+    assert result.stdout.strip() == ""
 
 
 @pytest.mark.parametrize("research_yaml", [None, "events: ["], ids=["missing", "broken"])

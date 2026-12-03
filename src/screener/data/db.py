@@ -129,9 +129,17 @@ ON CONFLICT (code, date) DO UPDATE SET
 
 
 class SqlitePriceStore:
-    """開啟（不存在時建立）資料庫檔與資料表。用完要 close，或以 with 使用。"""
+    """開啟（不存在時建立）資料庫檔與資料表。用完要 close，或以 with 使用。
 
-    def __init__(self, path: Path) -> None:
+    readonly=True 時以唯讀開啟既有的檔案（不建立、不建表，寫入會失敗），供盤中即時系統讀取（REALTIME_PLAN.md 4.2）。
+    """
+
+    def __init__(self, path: Path, *, readonly: bool = False) -> None:
+        if readonly:
+            if not path.is_file():
+                raise FileNotFoundError(f"找不到 {path}")
+            self._conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path)
         self._conn.executescript(_SCHEMA)

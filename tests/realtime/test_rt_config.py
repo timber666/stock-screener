@@ -26,6 +26,17 @@ def test_repo_config_loads() -> None:
     assert realtime.backfill.market_transfers == ("6438", "6125")              # 上櫃轉上市（L25）
     assert [(c.code, c.start, c.end) for c in realtime.backfill.cases] == [("2486", date(2026, 1, 19),
                                                                             date(2026, 1, 28))]   # L20
+    assert realtime.check.exclude_day_mismatches == 5                                          # L26
+    assert [(e.market, e.start, e.end) for e in realtime.check.volume_exclusions] == [
+        ("otc", date(2022, 7, 20), date(2022, 10, 18))]                                         # L27
+    backtest = daytrade.backtest                                                              # L21、L22
+    assert (backtest.last_entry, backtest.exit_time, backtest.slippage_ticks) == (time(13, 24), time(13, 30), (0, 1, 2))
+    assert (backtest.commission_pct, backtest.commission_discount, backtest.min_commission, backtest.tax_pct) == \
+        (0.1425, 0.28, 20.0, 0.15)
+    assert backtest.validation_start == date(2025, 1, 1)                                      # D32
+    assert [(r.id, r.enabled) for r in daytrade.rules] == [("early_volume", False)]
+    assert daytrade.studies.early_volume.checkpoints == (time(9, 5), time(9, 10), time(9, 15), time(9, 30))
+    assert daytrade.studies.volume_curve.volume_ratio == 1.3                                  # 同 scan（D29）
 
 
 def test_case_start_must_not_be_after_end(tmp_path: Path) -> None:
@@ -61,6 +72,10 @@ def test_compare_codes_are_in_watchlist() -> None:
     (lambda d: d["backfill"].update(market_transfers=[6438]), "代號應為字串"),
     (lambda d: d["backfill"].update(blocked_hours=["13:40", "08:30"]), "開始必須早於結束"),
     (lambda d: d["backfill"].update(blocked_hours=["08:30"]), "兩個時間"),
+    (lambda d: d["check"].update(exclude_day_mismatches=0), "exclude_day_mismatches：必須大於 0"),
+    (lambda d: d["check"]["volume_exclusions"][0].update(market="nyse"), "market：應為"),
+    (lambda d: d["check"]["volume_exclusions"][0].update(start=date(2023, 1, 1)), "start 不可晚於 end"),
+    (lambda d: d.pop("volume"), "缺少必要欄位"),
 ])
 def test_realtime_config_errors(tmp_path: Path, change, message: str) -> None:
     data = read_yaml(REPO_CONFIG_DIR / "realtime.yaml")
@@ -76,6 +91,15 @@ def test_realtime_config_errors(tmp_path: Path, change, message: str) -> None:
     (lambda d: d["session"].update(closing_call="13:35"), "open < closing_call < close"),
     (lambda d: d["moving_averages"].append({"id": "ma3", "bar_minutes": 3, "period": 5}), "id 重複"),
     (lambda d: d["moving_averages"][0].update(period=0), "必須大於 0"),
+    (lambda d: d["backtest"].update(last_entry="13:26"), "last_entry：必須在"),
+    (lambda d: d["backtest"].update(exit_time="13:31"), "exit_time"),
+    (lambda d: d["backtest"].update(slippage_ticks=[0, -1]), "slippage_ticks"),
+    (lambda d: d["backtest"].update(entry_periods=["10:00", "09:30"]), "由早到晚"),
+    (lambda d: d["rules"][0].update(ma_value="drawn"), "ma_value：應為"),
+    (lambda d: d["rules"].append(dict(d["rules"][0])), "id 重複"),
+    (lambda d: d["studies"]["early_volume"].update(ratios=[2, 1]), "由小到大"),
+    (lambda d: d["studies"]["early_volume"].update(checkpoints=["13:26"]), "checkpoints：必須在"),
+    (lambda d: d["studies"]["volume_curve"].update(estimate_at="13:31"), "不晚於 closing_call"),
 ])
 def test_daytrade_config_errors(tmp_path: Path, change, message: str) -> None:
     data = read_yaml(REPO_CONFIG_DIR / "daytrade.yaml")

@@ -25,6 +25,26 @@ def test_creates_database_and_parent_directories(tmp_path: Path) -> None:
     assert path.is_file()
 
 
+def test_readonly_reads_existing_database_and_refuses_writes(tmp_path: Path) -> None:
+    path = tmp_path / "screener.db"
+    with SqlitePriceStore(path) as store:
+        store.upsert_bars([bar("2330", "2026-10-30")])
+    before = path.read_bytes()
+
+    with SqlitePriceStore(path, readonly=True) as store:
+        assert [b.date for b in store.get_bars("2330")] == [date(2026, 10, 30)]
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            store.upsert_bars([bar("2330", "2026-10-31")])
+
+    assert path.read_bytes() == before
+
+
+def test_readonly_does_not_create_missing_database(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="找不到"):
+        SqlitePriceStore(tmp_path / "missing" / "screener.db", readonly=True)
+    assert not (tmp_path / "missing").exists()
+
+
 def test_bars_round_trip_sorted_by_date(tmp_path: Path) -> None:
     bars = [bar("2330", "2026-10-30"), bar("2330", "2026-10-28"), bar("2330", "2026-10-29")]
 

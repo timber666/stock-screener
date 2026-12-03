@@ -87,10 +87,27 @@ class BackfillSettings:
 
 
 @dataclass(frozen=True)
+class VolumeExclusion:
+    """只在用到量的研究排除的期間（L27）：market 為 listings 的市場（tse、otc）。"""
+
+    market: str
+    start: date
+    end: date
+    reason: str
+
+
+@dataclass(frozen=True)
 class CheckSettings:
     output_dir: Path
     volume_ratio_min: float
     listed: int                     # 報告中每一類最多列出幾筆
+    exclude_day_mismatches: int     # 一天有這麼多檔以上開高低收不一致時整天排除（L26）
+    volume_exclusions: tuple[VolumeExclusion, ...]
+
+
+@dataclass(frozen=True)
+class OutputSettings:
+    output_dir: Path
 
 
 @dataclass(frozen=True)
@@ -102,6 +119,8 @@ class RealtimeConfig:
     bars: BarsSettings
     backfill: BackfillSettings
     check: CheckSettings
+    backtest: OutputSettings
+    volume: OutputSettings
 
 
 @dataclass(frozen=True)
@@ -118,10 +137,75 @@ class MovingAverageSpec:
     period: int
 
 
+MA_VALUES = ("completed", "live")      # 3MA、5MA 用走完的值或即時值（2.4、Q12）
+
+
+@dataclass(frozen=True)
+class BacktestSettings:
+    """當沖回測（REALTIME_PLAN.md 7.2 第 6 點，L21、L22）。"""
+
+    max_entries_per_day: int        # 同一檔同一天最多進場幾次
+    last_entry: time                # 最晚在這一根 1 分 K 進場（收盤集合競價期間沒有連續成交）
+    exit_time: time                 # 強制平倉：這一根（或之後第一根有成交的）的開盤價；13:30 即收盤價
+    trade_amount: float             # 每筆交易的金額（只用來算最低手續費，不取整張）
+    commission_pct: float
+    commission_discount: float
+    min_commission: float
+    tax_pct: float                  # 現股當沖證交稅，賣出時收
+    slippage_ticks: tuple[int, ...]
+    validation_start: date          # 驗證段的第一天（D32）
+    entry_periods: tuple[time, ...]  # 依進場時段統計的分界
+    few_bars: int                   # 當天 1 分 K 少於這個數的交易另外列出（處置股的分盤交易）
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    """daytrade.yaml 的 rules 一項：註冊表（realtime/rules）的規則 id、是否啟用、均線用哪個值與參數。"""
+
+    id: str
+    enabled: bool
+    ma_value: str
+    params: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class EarlyVolumeStudy:
+    """早盤量（7.2 第 7 點，D52）。"""
+
+    gap_pct: float                  # 開盤漲幅（相對參考價）門檻，另一組是開盤 > 昨高
+    trend_ma: int                   # 站上月線的均線（同 rules.yaml 的 above_ma20）
+    checkpoints: tuple[time, ...]   # 累積量算到這個時間之前，在這一根的開盤進場
+    ratios: tuple[float, ...]       # 早盤量 ÷ 昨量的分組：< 第一個、≥ 每一個
+    horizons: tuple[int, ...]       # 收盤後第幾個交易日的超額報酬
+    case_code: str
+    case_date: date
+    case_minutes: int
+
+
+@dataclass(frozen=True)
+class VolumeCurveStudy:
+    """量能曲線與 13:10 的預估全日量（7.2 第 7 點、PROJECT_PLAN.md 第 6 節）。"""
+
+    groups: int                     # 依前 turnover_days 個交易日的平均成交值分幾組
+    turnover_days: int
+    key_times: tuple[time, ...]     # 比例表的時點：累積量算到這個時間之前
+    estimate_at: time               # 預估全日量的時點（13:10 的 scan）
+    volume_ratio: float             # 爆量的門檻：同 13:10 的 scan（D29）
+
+
+@dataclass(frozen=True)
+class Studies:
+    early_volume: EarlyVolumeStudy
+    volume_curve: VolumeCurveStudy
+
+
 @dataclass(frozen=True)
 class DaytradeConfig:
     session: Session
     moving_averages: tuple[MovingAverageSpec, ...]
+    backtest: BacktestSettings
+    rules: tuple[RuleSpec, ...]
+    studies: Studies
 
     @property
     def bar_minutes(self) -> tuple[int, ...]:
@@ -143,7 +227,8 @@ class ShioajiKeys:
 def load_realtime_config(path: Path) -> RealtimeConfig:
     data = _read_yaml(path)
     where = path.name
-    check_keys(data, {"compare_codes", "shioaji", "probe", "record", "bars", "backfill", "check"}, where)
+    check_keys(data, {"compare_codes", "shioaji", "probe", "record", "bars", "backfill", "check", "backtest",
+                      "volume"}, where)
     return RealtimeConfig(
         compare_codes=_parse_codes(data, "compare_codes", where),
         shioaji=_parse_shioaji(get_field(data, "shioaji", dict, where), f"{where} > shioaji"),
@@ -152,6 +237,8 @@ def load_realtime_config(path: Path) -> RealtimeConfig:
         bars=_parse_bars(get_field(data, "bars", dict, where), f"{where} > bars"),
         backfill=_parse_backfill(get_field(data, "backfill", dict, where), f"{where} > backfill"),
         check=_parse_check(get_field(data, "check", dict, where), f"{where} > check"),
+        backtest=_parse_output(get_field(data, "backtest", dict, where), f"{where} > backtest"),
+        volume=_parse_output(get_field(data, "volume", dict, where), f"{where} > volume"),
     )
 
 
@@ -269,14 +356,38 @@ def _parse_backfill(data: Mapping[str, Any], where: str) -> BackfillSettings:
     return settings
 
 
+_MARKETS = ("tse", "otc")           # screener.db 的 listings.market
+
+
 def _parse_check(data: Mapping[str, Any], where: str) -> CheckSettings:
-    check_keys(data, {"output_dir", "volume_ratio_min", "listed"}, where)
+    check_keys(data, {"output_dir", "volume_ratio_min", "listed", "exclude_day_mismatches", "volume_exclusions"},
+               where)
+    exclusions = []
+    for index, item in enumerate(get_field(data, "volume_exclusions", list, where)):
+        item_where = f"{where} > volume_exclusions[{index}]"
+        require(isinstance(item, dict), f"{item_where}：應為 key: value 結構")
+        check_keys(item, {"market", "start", "end", "reason"}, item_where)
+        exclusion = VolumeExclusion(market=get_field(item, "market", str, item_where),
+                                    start=_parse_date(item, "start", item_where),
+                                    end=_parse_date(item, "end", item_where),
+                                    reason=get_field(item, "reason", str, item_where))
+        require(exclusion.market in _MARKETS, f"{item_where} > market：應為 {'、'.join(_MARKETS)}")
+        require(exclusion.start <= exclusion.end, f"{item_where}：start 不可晚於 end")
+        exclusions.append(exclusion)
     settings = CheckSettings(output_dir=Path(get_field(data, "output_dir", str, where)),
                              volume_ratio_min=get_field(data, "volume_ratio_min", float, where),
-                             listed=get_field(data, "listed", int, where))
+                             listed=get_field(data, "listed", int, where),
+                             exclude_day_mismatches=get_field(data, "exclude_day_mismatches", int, where),
+                             volume_exclusions=tuple(exclusions))
     require(0 < settings.volume_ratio_min <= 1, f"{where} > volume_ratio_min：必須大於 0、不超過 1")
     require(settings.listed > 0, f"{where} > listed：必須大於 0")
+    require(settings.exclude_day_mismatches > 0, f"{where} > exclude_day_mismatches：必須大於 0")
     return settings
+
+
+def _parse_output(data: Mapping[str, Any], where: str) -> OutputSettings:
+    check_keys(data, {"output_dir"}, where)
+    return OutputSettings(output_dir=Path(get_field(data, "output_dir", str, where)))
 
 
 # --- daytrade.yaml ----------------------------------------------------------
@@ -284,7 +395,7 @@ def _parse_check(data: Mapping[str, Any], where: str) -> CheckSettings:
 def load_daytrade_config(path: Path) -> DaytradeConfig:
     data = _read_yaml(path)
     where = path.name
-    check_keys(data, {"session", "moving_averages"}, where)
+    check_keys(data, {"session", "moving_averages", "backtest", "rules", "studies"}, where)
     session_data = get_field(data, "session", dict, where)
     check_keys(session_data, {"open", "closing_call", "close"}, f"{where} > session")
     session = Session(open=_parse_time(session_data, "open", f"{where} > session"),
@@ -306,7 +417,101 @@ def load_daytrade_config(path: Path) -> DaytradeConfig:
         specs.append(spec)
     ids = [spec.id for spec in specs]
     require(len(ids) == len(set(ids)), f"{where} > moving_averages：id 重複")
-    return DaytradeConfig(session=session, moving_averages=tuple(specs))
+    backtest = _parse_backtest(get_field(data, "backtest", dict, where), f"{where} > backtest", session)
+    return DaytradeConfig(session=session, moving_averages=tuple(specs), backtest=backtest,
+                          rules=_parse_rules(get_field(data, "rules", list, where), f"{where} > rules"),
+                          studies=_parse_studies(get_field(data, "studies", dict, where), f"{where} > studies",
+                                                 session))
+
+
+def _parse_backtest(data: Mapping[str, Any], where: str, session: Session) -> BacktestSettings:
+    check_keys(data, {"max_entries_per_day", "last_entry", "exit_time", "trade_amount", "commission_pct",
+                      "commission_discount", "min_commission", "tax_pct", "slippage_ticks", "validation_start",
+                      "entry_periods", "few_bars"}, where)
+    ticks = get_field(data, "slippage_ticks", list, where)
+    require(bool(ticks) and all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in ticks)
+            and len(ticks) == len(set(ticks)), f"{where} > slippage_ticks：應為不重複、不為負的整數清單")
+    settings = BacktestSettings(
+        max_entries_per_day=get_field(data, "max_entries_per_day", int, where),
+        last_entry=_parse_time(data, "last_entry", where),
+        exit_time=_parse_time(data, "exit_time", where),
+        trade_amount=get_field(data, "trade_amount", float, where),
+        commission_pct=get_field(data, "commission_pct", float, where),
+        commission_discount=get_field(data, "commission_discount", float, where),
+        min_commission=get_field(data, "min_commission", float, where),
+        tax_pct=get_field(data, "tax_pct", float, where),
+        slippage_ticks=tuple(sorted(ticks)),
+        validation_start=_parse_date(data, "validation_start", where),
+        entry_periods=_parse_times(data, "entry_periods", where),
+        few_bars=get_field(data, "few_bars", int, where),
+    )
+    require(settings.max_entries_per_day > 0, f"{where} > max_entries_per_day：必須大於 0")
+    require(session.open < settings.last_entry < session.closing_call,
+            f"{where} > last_entry：必須在 session 的 open 與 closing_call 之間")
+    require(session.open < settings.exit_time <= session.close,
+            f"{where} > exit_time：必須晚於 session.open、不晚於 session.close")
+    require(settings.trade_amount > 0, f"{where} > trade_amount：必須大於 0")
+    require(settings.few_bars >= 0, f"{where} > few_bars：不可為負數")
+    for name in ("commission_pct", "commission_discount", "min_commission", "tax_pct"):
+        require(getattr(settings, name) >= 0, f"{where} > {name}：不可為負數")
+    return settings
+
+
+def _parse_rules(items: list[Any], where: str) -> tuple[RuleSpec, ...]:
+    specs = []
+    for index, item in enumerate(items):
+        item_where = f"{where}[{index}]"
+        require(isinstance(item, dict), f"{item_where}：應為 key: value 結構")
+        check_keys(item, {"id", "enabled", "ma_value", "params"}, item_where)
+        spec = RuleSpec(id=get_field(item, "id", str, item_where), enabled=get_field(item, "enabled", bool, item_where),
+                        ma_value=get_field(item, "ma_value", str, item_where),
+                        params=get_field(item, "params", dict, item_where))
+        require(spec.ma_value in MA_VALUES, f"{item_where} > ma_value：應為 {'、'.join(MA_VALUES)}")
+        specs.append(spec)
+    require(len({spec.id for spec in specs}) == len(specs), f"{where}：id 重複")
+    return tuple(specs)
+
+
+def _parse_studies(data: Mapping[str, Any], where: str, session: Session) -> Studies:
+    check_keys(data, {"early_volume", "volume_curve"}, where)
+    ev_where = f"{where} > early_volume"
+    ev = get_field(data, "early_volume", dict, where)
+    check_keys(ev, {"gap_pct", "trend_ma", "checkpoints", "ratios", "horizons", "case"}, ev_where)
+    ratios = get_field(ev, "ratios", list, ev_where)
+    require(bool(ratios) and all(_is_number(r) and r > 0 for r in ratios) and ratios == sorted(set(ratios)),
+            f"{ev_where} > ratios：應為由小到大、不重複的正數")
+    horizons = get_field(ev, "horizons", list, ev_where)
+    require(bool(horizons) and all(isinstance(h, int) and not isinstance(h, bool) and h > 0 for h in horizons),
+            f"{ev_where} > horizons：應為正整數的清單")
+    case = get_field(ev, "case", dict, ev_where)
+    check_keys(case, {"code", "date", "minutes"}, f"{ev_where} > case")
+    early = EarlyVolumeStudy(gap_pct=get_field(ev, "gap_pct", float, ev_where),
+                             trend_ma=get_field(ev, "trend_ma", int, ev_where),
+                             checkpoints=_parse_times(ev, "checkpoints", ev_where),
+                             ratios=tuple(float(r) for r in ratios), horizons=tuple(horizons),
+                             case_code=get_field(case, "code", str, f"{ev_where} > case"),
+                             case_date=_parse_date(case, "date", f"{ev_where} > case"),
+                             case_minutes=get_field(case, "minutes", int, f"{ev_where} > case"))
+    require(early.gap_pct > 0, f"{ev_where} > gap_pct：必須大於 0")
+    require(early.trend_ma > 0, f"{ev_where} > trend_ma：必須大於 0")
+    require(all(session.open < t < session.closing_call for t in early.checkpoints),
+            f"{ev_where} > checkpoints：必須在 session 的 open 與 closing_call 之間")
+    require(early.case_minutes > 0, f"{ev_where} > case > minutes：必須大於 0")
+
+    vc_where = f"{where} > volume_curve"
+    vc = get_field(data, "volume_curve", dict, where)
+    check_keys(vc, {"groups", "turnover_days", "key_times", "estimate_at", "volume_ratio"}, vc_where)
+    curve = VolumeCurveStudy(groups=get_field(vc, "groups", int, vc_where),
+                             turnover_days=get_field(vc, "turnover_days", int, vc_where),
+                             key_times=_parse_times(vc, "key_times", vc_where),
+                             estimate_at=_parse_time(vc, "estimate_at", vc_where),
+                             volume_ratio=get_field(vc, "volume_ratio", float, vc_where))
+    require(curve.groups > 0, f"{vc_where} > groups：必須大於 0")
+    require(curve.turnover_days > 0, f"{vc_where} > turnover_days：必須大於 0")
+    require(all(session.open < t <= session.closing_call for t in (*curve.key_times, curve.estimate_at)),
+            f"{vc_where}：key_times 與 estimate_at 必須晚於 session.open、不晚於 closing_call")
+    require(curve.volume_ratio > 0, f"{vc_where} > volume_ratio：必須大於 0")
+    return Studies(early_volume=early, volume_curve=curve)
 
 
 # --- .env -------------------------------------------------------------------
@@ -354,3 +559,15 @@ def _parse_time(data: Mapping[str, Any], key: str, where: str) -> time:
         return time.fromisoformat(text)
     except ValueError:
         raise ConfigError(f"{where} > {key}：時間格式應為 HH:MM，實際為 {text!r}") from None
+
+
+def _parse_times(data: Mapping[str, Any], key: str, where: str) -> tuple[time, ...]:
+    """時間的清單，由早到晚、不重複。"""
+    items = get_field(data, key, list, where)
+    times = tuple(_parse_time({key: item}, key, where) for item in items)
+    require(bool(times) and list(times) == sorted(set(times)), f"{where} > {key}：時間應由早到晚且不重複")
+    return times
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)

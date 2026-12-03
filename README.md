@@ -2,7 +2,7 @@
 
 在收盤前（預設 13:10）依自訂的技術面規則掃描觀察清單，把符合型態的台股依族群分組推播到 Discord。
 
-> 🚧 開發中：已完成 M0–M11（盤中選股、推播與排程、訊號回測、訊號紀錄與每週成績單、交易回測、全市場資料、單因子研究、組合回測與模擬組合、回饋到每日選股）。完整規劃見 [PROJECT_PLAN.md](PROJECT_PLAN.md)；M7 起的量化研究規劃見 [RESEARCH_PLAN.md](RESEARCH_PLAN.md)；M12 起的盤中即時系統（M12 Shioaji 接入與實測完成；M13 盤中資料研究進行中：歷史 1 分 K 已回補並完成品質檢查，接著做當沖回測與早盤量的研究）見 [REALTIME_PLAN.md](REALTIME_PLAN.md)。
+> 🚧 開發中：已完成 M0–M11（盤中選股、推播與排程、訊號回測、訊號紀錄與每週成績單、交易回測、全市場資料、單因子研究、組合回測與模擬組合、回饋到每日選股）。完整規劃見 [PROJECT_PLAN.md](PROJECT_PLAN.md)；M7 起的量化研究規劃見 [RESEARCH_PLAN.md](RESEARCH_PLAN.md)；M12 起的盤中即時系統（M12 Shioaji 接入與實測完成；M13 盤中資料研究：歷史 1 分 K 的回補與品質檢查、當沖回測工具、早盤量與量能曲線的研究）見 [REALTIME_PLAN.md](REALTIME_PLAN.md)。
 
 ## 架構
 
@@ -93,7 +93,9 @@ python -m screener --help
 | `python -m screener rt-record` | 盤中錄製：訂閱觀察清單的成交（對照股另訂五檔），原樣寫入 `data/ticks/YYYY-MM-DD.jsonl.gz`，到 13:35 或按 Ctrl+C 為止 |
 | `python -m screener rt-bars` | 組 1／3／5 分 K、算 3MA、5MA、均價線與 VP，和 Shioaji 的歷史分 K、13:10 的 MIS 快照比對，輸出和台股大學堂對照用的清單 |
 | `python -m screener rt-backfill` | 回補觀察清單的歷史 1 分 K 到 `data/intraday.db`，當天的流量用到 450 MB 就停止，下次從缺的地方繼續；`--dry-run` 只列出要查的區間與預估流量 |
-| `python -m screener rt-check` | 1 分 K 的品質檢查：每檔每天合起來和 `screener.db` 的日 K 比對，輸出 `data/realtime/check/report.md` 與明細 CSV |
+| `python -m screener rt-check` | 1 分 K 的品質檢查：每檔每天合起來和 `screener.db` 的日 K 比對，輸出 `data/realtime/check/report.md`、明細 CSV 與排除清單 `excluded.csv` |
+| `python -m screener rt-backtest` | 當沖回測：`daytrade.yaml` 的規則（`--rules` 指定），下一根 1 分 K 開盤成交、13:30 平倉、成本與三種滑價；輸出到 `data/realtime/backtest/<規則>/` |
+| `python -m screener rt-volume` | D52 的研究：早盤量（跳空的股日以早盤量分組，當天回測到收盤、之後的超額報酬）與量能曲線（13:10 的預估全日量）；輸出到 `data/realtime/volume/` |
 | `python -m screener factor-snapshot` | 因子快照：全部上市櫃普通股最新一個月的營收年增與排名，寫到 `data/factor_snapshot.csv`，供盤中推播顯示；`--dry-run` 只印摘要與觀察清單的值 |
 
 安裝後也可以用 `screener` 取代 `python -m screener`。log 寫入 `logs/screener-YYYY-MM-DD.log`，包含每條觸發規則的細節（例：「實體 10.7%，量比 5.41x，突破 40 日高 97.9」）。
@@ -287,7 +289,7 @@ python -m screener signal-report --dry-run
 - 大盤：加權、櫃買這一週的漲跌與每天的趨勢，並列觀察清單等權的漲跌；累積統計另依訊號當天所屬市場指數（上市看加權、上櫃看櫃買）的趨勢分組。趨勢用 13:10 推播時記錄的標籤，沒有記錄的日子以收盤重算。只描述統計，不構成投資建議。
 - 輸出：推播到研究頻道（`DISCORD_RESEARCH_WEBHOOK_URL`，未設定時以結束碼 2 結束；`--dry-run` 除外），以及每個訊號一列的明細 `data/research/signal_report/<期間最後一天>.csv`。
 
-### 盤中即時系統（`rt-probe`、`rt-record`、`rt-bars`、`rt-backfill`、`rt-check`）
+### 盤中即時系統（`rt-probe`、`rt-record`、`rt-bars`、`rt-backfill`、`rt-check`、`rt-backtest`、`rt-volume`）
 
 M12：把 Shioaji 的資料摸清楚，並確認自己組的 K 棒與四條線和台股大學堂一致（[REALTIME_PLAN.md](REALTIME_PLAN.md) 7.1）。只讀取行情，不下單；不寫入 `screener.db`。指令要用 `.venv-realtime` 的 Python：
 
@@ -306,10 +308,15 @@ M13：回補歷史 1 分 K，供當沖回測與盤中研究使用（[REALTIME_PL
 .venv-realtime\Scripts\python -m screener rt-backfill --dry-run
 .venv-realtime\Scripts\python -m screener rt-backfill
 .venv-realtime\Scripts\python -m screener rt-check
+.venv-realtime\Scripts\python -m screener rt-backtest --rules early_volume
+.venv-realtime\Scripts\python -m screener rt-volume
 ```
 
 - `rt-backfill`：觀察清單每檔從 2020-06-01 或上市櫃日起（上市櫃前的興櫃交易不回補；轉市場的股票列在 `backfill.market_transfers`，照常從 2020-06-01 起），查詢 `screener.db` 有日 K、`intraday.db` 還沒查過的股日，由新到舊、每次一檔最多 30 天。每次查詢前讀 Shioaji 的流量，當天用到 450 MB 就停止；每次查詢在同一個交易內寫入，中斷或停止後再執行會從缺的地方繼續。平日 08:30～13:40 不執行（盤中查 kbars 有次數限制）。`--codes`、`--start`、`--end` 限定範圍；`--case` 只回補 `backfill.cases` 的案例股（不在觀察清單）。全部約 43 萬個股日、4.2 GB 流量，約 10 個交易日補完；資料庫約 6 GB。
-- `rt-check`：隨時可以執行（只讀資料庫，不登入）。比對開高低收（要完全相同）、量的比例（1 分 K 不含零股、盤後定價、鉅額交易，略低於 1），列出缺漏與依年度的格式檢查；回補還在進行時，還沒回補的股日只計數。
+- `rt-check`：隨時可以執行（只讀資料庫，不登入）。比對開高低收（要完全相同）、量的比例（1 分 K 不含零股、盤後定價、鉅額交易，略低於 1），列出缺漏與依年度的格式檢查；回補還在進行時，還沒回補的股日只計數。不指定 `--codes` 時另外寫出排除清單 `excluded.csv`：一天 5 檔以上開高低收不一致的日子整天排除、其他不一致的股日，以及只在量的研究排除的期間（`check.volume_exclusions`；L26、L27）。`rt-backtest`、`rt-volume` 讀這份清單，要先執行一次。
+- `rt-backtest`：`daytrade.yaml` 的 `rules` 中 `enabled` 的規則（或 `--rules` 指定）在每個股日回測。規則在每根 1 分 K 走完時判斷，只看得到到這一根為止的資料；訊號成立的下一根 1 分 K 開盤成交、最晚 13:24 那根進場、13:30 強制平倉，漲停買不到、跌停無法平倉另外計數；成本為手續費 0.1425% × 0.28（最低 20 元）與當沖證交稅 0.15%，滑價 0、1、2 個升降單位都列出。輸出 `trades.csv`、觀察段與驗證段的統計（`summary.csv`、依年度、依進場時段）與 `report.html`。`--codes`、`--start`、`--end` 限定範圍。
+- `rt-volume`：早盤量（跳空的股日在 09:05、09:10、09:15、09:30 以早盤量 ÷ 昨量分組，在那一根開盤進場、用回測工具算到收盤，之後 1、5、20 個交易日的超額報酬；2486 一詮的案例要先 `rt-backfill --case`）與量能曲線（累積量 ÷ 全天量的每分鐘分布、13:10 的預估全日量與爆量判斷的一致程度）。參數在 `daytrade.yaml` 的 `studies`。
+- 研究與回測的結果只描述統計，不構成投資建議。
 
 回補期間的暫時排程：平日 14:30 執行 `rt-backfill`，錯過時不補跑（開機時間可能在盤中）。以 PowerShell 在專案根目錄執行（`register_tasks.ps1` 用的是 `.venv`，所以另外註冊）：
 

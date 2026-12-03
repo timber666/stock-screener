@@ -153,6 +153,8 @@ def config_dir(tmp_path: Path) -> Path:
     realtime["bars"]["output_dir"] = str(tmp_path / "data" / "realtime" / "bars")
     realtime["backfill"]["db_path"] = str(tmp_path / "data" / "intraday.db")
     realtime["check"]["output_dir"] = str(tmp_path / "data" / "realtime" / "check")
+    realtime["backtest"]["output_dir"] = str(tmp_path / "data" / "realtime" / "backtest")
+    realtime["volume"]["output_dir"] = str(tmp_path / "data" / "realtime" / "volume")
     write_yaml(realtime_path, realtime)
     return target
 

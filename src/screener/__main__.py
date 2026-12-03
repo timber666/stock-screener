@@ -237,7 +237,31 @@ def build_parser() -> argparse.ArgumentParser:
                     "輸出到 realtime.yaml 的 check.output_dir（REALTIME_PLAN.md 7.2 第 4 點）。不登入 Shioaji。",
     )
     check_parser.add_argument("--codes", type=_parse_ids, metavar="CODE,CODE",
-                              help="只檢查指定的股票（預設為觀察清單全部）")
+                              help="只檢查指定的股票（預設為觀察清單全部；指定時不更新排除清單 excluded.csv）")
+
+    backtest_rt_parser = commands.add_parser(
+        "rt-backtest",
+        help="當沖回測：以 intraday.db 的 1 分 K 回測 daytrade.yaml 的規則（盤中即時系統）",
+        description="daytrade.yaml 的 rules 中啟用的規則（或 --rules 指定的規則）在每個股日回測：訊號成立的下一根 1 分 K "
+                    "開盤成交、強制平倉、成本與三種滑價，排除 rt-check 的排除清單；輸出到 realtime.yaml 的 "
+                    "backtest.output_dir（REALTIME_PLAN.md 7.2 第 6 點）。不登入 Shioaji。結果只描述統計，不構成投資建議。",
+    )
+    backtest_rt_parser.add_argument("--rules", type=_parse_ids, metavar="ID,ID",
+                                    help="規則 id（daytrade.yaml 的 rules；預設為 enabled 的規則）")
+    backtest_rt_parser.add_argument("--codes", type=_parse_ids, metavar="CODE,CODE",
+                                    help="只回測指定的股票（預設為觀察清單全部）")
+    backtest_rt_parser.add_argument("--start", type=_parse_date, metavar="YYYY-MM-DD", help="只回測這天以後")
+    backtest_rt_parser.add_argument("--end", type=_parse_date, metavar="YYYY-MM-DD", help="只回測這天以前")
+
+    volume_parser = commands.add_parser(
+        "rt-volume",
+        help="D52 的兩個研究：早盤量與量能曲線（盤中即時系統）",
+        description="以 intraday.db 的 1 分 K 研究早盤量（跳空、盤整且站上月線、早盤量 ÷ 昨量，當天以回測工具算到收盤，"
+                    "之後的超額報酬）與量能曲線（累積量 ÷ 全天量、13:10 的預估全日量）；輸出到 realtime.yaml 的 "
+                    "volume.output_dir（REALTIME_PLAN.md 7.2 第 7 點）。不登入 Shioaji。結果只描述統計，不構成投資建議。",
+    )
+    volume_parser.add_argument("--codes", type=_parse_ids, metavar="CODE,CODE",
+                               help="只研究指定的股票（預設為觀察清單全部）")
 
     analyze_parser = commands.add_parser(
         "analyze",
@@ -421,6 +445,14 @@ def _run_realtime(args: argparse.Namespace, config: AppConfig) -> None:
         from screener.jobs import rt_check
 
         rt_check.run(config, realtime, daytrade, codes=args.codes)
+    elif args.command == "rt-backtest":
+        from screener.jobs import rt_backtest
+
+        rt_backtest.run(config, realtime, daytrade, rules=args.rules, codes=args.codes, start=args.start, end=args.end)
+    elif args.command == "rt-volume":
+        from screener.jobs import rt_volume
+
+        rt_volume.run(config, realtime, daytrade, codes=args.codes)
     else:
         raise AssertionError(f"未處理的指令：{args.command}")
 
