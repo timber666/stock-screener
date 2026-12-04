@@ -2,7 +2,7 @@
 
 在收盤前（預設 13:10）依自訂的技術面規則掃描觀察清單，把符合型態的台股依族群分組推播到 Discord。
 
-> 🚧 開發中：已完成 M0–M11（盤中選股、推播與排程、訊號回測、訊號紀錄與每週成績單、交易回測、全市場資料、單因子研究、組合回測與模擬組合、回饋到每日選股）。完整規劃見 [PROJECT_PLAN.md](PROJECT_PLAN.md)；M7 起的量化研究規劃見 [RESEARCH_PLAN.md](RESEARCH_PLAN.md)；M12 起的盤中即時系統（M12 Shioaji 接入與實測完成；M13 盤中資料研究：歷史 1 分 K 的回補與品質檢查、當沖回測工具、早盤量與量能曲線的研究）見 [REALTIME_PLAN.md](REALTIME_PLAN.md)。
+> 🚧 開發中：已完成 M0–M11（盤中選股、推播與排程、訊號回測、訊號紀錄與每週成績單、交易回測、全市場資料、單因子研究、組合回測與模擬組合、回饋到每日選股）。完整規劃見 [PROJECT_PLAN.md](PROJECT_PLAN.md)；M7 起的量化研究規劃見 [RESEARCH_PLAN.md](RESEARCH_PLAN.md)；M12 起的盤中即時系統（M12 Shioaji 接入與實測完成；M13 盤中資料研究完成：歷史 1 分 K 的回補與品質檢查、當沖回測工具、早盤量與量能曲線的研究）見 [REALTIME_PLAN.md](REALTIME_PLAN.md)。
 
 ## 架構
 
@@ -318,17 +318,17 @@ M13：回補歷史 1 分 K，供當沖回測與盤中研究使用（[REALTIME_PL
 - `rt-volume`：早盤量（跳空的股日在 09:05、09:10、09:15、09:30 以早盤量 ÷ 昨量分組，在那一根開盤進場、用回測工具算到收盤，之後 1、5、20 個交易日的超額報酬；2486 一詮的案例要先 `rt-backfill --case`）與量能曲線（累積量 ÷ 全天量的每分鐘分布、13:10 的預估全日量與爆量判斷的一致程度）。參數在 `daytrade.yaml` 的 `studies`。
 - 研究與回測的結果只描述統計，不構成投資建議。
 
-回補期間的暫時排程：平日 14:30 執行 `rt-backfill`，錯過時不補跑（開機時間可能在盤中）。以 PowerShell 在專案根目錄執行（`register_tasks.ps1` 用的是 `.venv`，所以另外註冊）：
+回補的排程：平日 14:30 執行 `rt-backfill`，錯過時不補跑（開機時間可能在盤中）。以 PowerShell 在專案根目錄執行（`register_tasks.ps1` 用的是 `.venv`，所以另外註冊）：
 
 ```powershell
 $dir = (Get-Location).Path
 $action = New-ScheduledTaskAction -Execute "$dir\.venv-realtime\Scripts\python.exe" -Argument "-m screener rt-backfill" -WorkingDirectory $dir
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 14:30
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable:$false -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName "stock-screener-rt-backfill" -Action $action -Trigger $trigger -Settings $settings -Description "stock-screener M13: backfill 1-minute bars (temporary)" -Force
+Register-ScheduledTask -TaskName "stock-screener-rt-backfill" -Action $action -Trigger $trigger -Settings $settings -Description "stock-screener M13: backfill 1-minute bars" -Force
 ```
 
-補完（`rt-backfill` 印出「要查的股日都查過了」）後刪除：`Unregister-ScheduledTask -TaskName "stock-screener-rt-backfill" -Confirm:$false`。
+全部補完後排程保留，每天補前一個交易日（`REALTIME_PLAN.md` L19）。不再需要時刪除：`Unregister-ScheduledTask -TaskName "stock-screener-rt-backfill" -Confirm:$false`。
 
 ## 選股規則
 

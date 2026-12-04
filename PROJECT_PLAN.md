@@ -1,6 +1,6 @@
 # 台股技術面盤中選股系統：專案規劃書
 
-> 版本：v0.46（2026-12-04）｜狀態：開發中（M0–M7 完成；多方的進場規則已接到推播標示（5.5），進出場規則用於交易回測（5.4、`RESEARCH_PLAN.md` 4.2），空方的進出場先不做（D55）；M8 全市場資料完成，見 `RESEARCH_PLAN.md` 4.3；M9 單因子研究完成，見 `RESEARCH_PLAN.md` 4.4、4.5；M10 組合回測與模擬組合完成，見 `RESEARCH_PLAN.md` 4.6；M11 回饋到每日選股完成：推播顯示營收年增（D57、D58）；交易回測的因子挑選沒有一致的改善，因子不成為篩選規則，見 `RESEARCH_PLAN.md` 4.7、R43；M12 起的盤中即時系統：M12 Shioaji 接入與實測完成，見 `REALTIME_PLAN.md` 7.1、D59；M13 盤中資料研究實作完成、待合併，見 `REALTIME_PLAN.md` 7.2；推播與成績單顯示大盤指數：實作完成、待合併，見 14.3、D60）
+> 版本：v0.47（2026-12-04）｜狀態：開發中（M0–M7 完成；多方的進場規則已接到推播標示（5.5），進出場規則用於交易回測（5.4、`RESEARCH_PLAN.md` 4.2），空方的進出場先不做（D55）；M8 全市場資料完成，見 `RESEARCH_PLAN.md` 4.3；M9 單因子研究完成，見 `RESEARCH_PLAN.md` 4.4、4.5；M10 組合回測與模擬組合完成，見 `RESEARCH_PLAN.md` 4.6；M11 回饋到每日選股完成：推播顯示營收年增（D57、D58）；交易回測的因子挑選沒有一致的改善，因子不成為篩選規則，見 `RESEARCH_PLAN.md` 4.7、R43；M12 起的盤中即時系統：M12 Shioaji 接入與實測完成，見 `REALTIME_PLAN.md` 7.1、D59；M13 盤中資料研究完成，見 `REALTIME_PLAN.md` 7.2；推播與成績單顯示大盤指數：實作完成、待合併，見 14.3、D60）
 >
 > 本文件是每日選股系統與共用部分的單一事實來源；研究功能（M7 起）的規劃在 `RESEARCH_PLAN.md`，盤中即時系統（M12 起）的規劃在 `REALTIME_PLAN.md`，三者的邊界見 10.4。實作前請完整閱讀。標記「⚠️ 待確認」的項目是使用者尚未拍板的決定：請採用文中預設值，並保持可在設定檔調整，不要自行改變規則語意。已拍板的決定記錄在第 15 節，不需要再次詢問。
 
@@ -988,7 +988,7 @@ python -m screener rt-volume                           # D52 的研究：早盤�
 | M7–M11 | 研究功能：訊號紀錄與追蹤、全市場資料、單因子研究、組合回測與模擬組合、回饋到每日選股 | 見 `RESEARCH_PLAN.md` 第 4 節 | M7 完成（2026-11-07，`RESEARCH_PLAN.md` 4.1）；M8 完成（2026-11-08，4.3）；M9 完成（2026-11-08，4.4、4.5）；M10 完成（2026-11-14，4.6）；M11 完成（2026-11-11，4.7） |
 | — | 交易回測：模擬 5.4、5.5 的進出場，含挑選與部位上限 | 見 `RESEARCH_PLAN.md` 4.2 | 完成（2026-11-07，D56） |
 | — | 大盤指數：推播與成績單顯示加權、櫃買指數，只用於顯示 | 見 14.3、`RESEARCH_PLAN.md` 4.1 | 實作完成（2026-11-21，D60），待合併後的交易日確認 |
-| M12–M16 | 盤中即時系統：Shioaji 接入與實測、盤中資料研究、即時服務、看盤網頁、下單（待使用者決定） | 見 `REALTIME_PLAN.md` 第 7 節 | M12 完成（2026-11-19，`REALTIME_PLAN.md` 7.1）；M13 實作完成、待第二次合併（回補、品質檢查、回測工具、D52 的研究，`REALTIME_PLAN.md` 7.2）；M14–M16 未開始 |
+| M12–M16 | 盤中即時系統：Shioaji 接入與實測、盤中資料研究、即時服務、看盤網頁、下單（待使用者決定） | 見 `REALTIME_PLAN.md` 第 7 節 | M12 完成（2026-11-19，`REALTIME_PLAN.md` 7.1）；M13 完成（2026-12-04，回補、品質檢查、回測工具、D52 的研究，`REALTIME_PLAN.md` 7.2）；M14–M16 未開始 |
 
 M4、M5 的驗證：
 
@@ -1009,7 +1009,7 @@ M4、M5 的驗證：
 
 以目前使用者身分執行，電腦須開機且已登入；使用電池時也會執行。國定假日照常觸發，scan 判定為非交易日後結束。
 
-盤中即時系統另有一個暫時的工作 `stock-screener-rt-backfill`（M13，`REALTIME_PLAN.md` L19）：平日 14:30 以 `.venv-realtime` 執行 `rt-backfill`，錯過時不補跑（開機時間可能在盤中，盤中 kbars 有次數限制），不在 `register_tasks.ps1` 裡，由使用者另外註冊，回補完成後刪除（README）。
+盤中即時系統另有一個工作 `stock-screener-rt-backfill`（M13，`REALTIME_PLAN.md` L19）：平日 14:30 以 `.venv-realtime` 執行 `rt-backfill`，錯過時不補跑（開機時間可能在盤中，盤中 kbars 有次數限制），不在 `register_tasks.ps1` 裡，由使用者另外註冊（README）。回補在 2026-12-03 完成，使用者決定保留這個工作（2026-12-04），每天補前一個交易日。
 
 ### 14.1 M6：訊號回測（完成）
 
@@ -1331,6 +1331,7 @@ M13 目前在等回補完成（`REALTIME_PLAN.md` 7.2、L19），這段期間不
 
 ## 16. 變更紀錄
 
+- v0.47（2026-12-04）：第 14 節 M13 完成（`REALTIME_PLAN.md` v0.9）；排程 `stock-screener-rt-backfill` 補完後保留（L19，使用者決定）。程式、規則、設定與推播內容都沒有改變。
 - v0.46（2026-12-04）：M13 第二階段（`REALTIME_PLAN.md` v0.8、7.2 第 5～7 點）：即時系統的指令新增 `rt-backtest`（當沖回測）、`rt-volume`（D52 的早盤量與量能曲線），`realtime/` 新增 `exclusions.py`、`lines.py`、`daydata.py`、`stockdays.py`、`rules/`、`simulate.py`、`volume_study.py`（第 12 節、10.4 的即時系統邊界與測試）。共用的 `data/db.py` 的 `SqlitePriceStore` 加上 `readonly=True`：以唯讀開啟既有的 `screener.db`（不建立、不建表），供即時系統讀日 K 與除權息、減資；每日系統的用法不變。每日的 `scan`、`update`、規則、設定與推播內容都沒有改變。
 - v0.45（2026-12-04）：第 14 節 M13 的狀態：全面回補完成、全面品質檢查完成（`REALTIME_PLAN.md` v0.7、7.2 的結果，L26、L27）。暫時的排程 `stock-screener-rt-backfill` 留到 M13 第二次合併後刪除。程式、規則、設定與推播內容都沒有改變。
 - v0.44（2026-11-26）：新增 D62：`watchlist.yaml`、`rules.yaml` 有錯時寫入 log 並推送錯誤通知；CLI 先載入 `settings.yaml`，只有它本身有錯時才只印在終端（7.2 第 8 步）。`config.py` 的 `load_settings` 改為公開，`load_config` 可傳入已載入的 settings。規則、設定值與推播內容都沒有改變。
