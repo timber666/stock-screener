@@ -312,6 +312,64 @@ def test_bar_for_today_already_in_database_is_replaced_by_quote(history_store: S
     assert len(hit.ctx.bars) == len(HISTORY) + 1 and hit.ctx.today["close"] == 110.0
 
 
+# --- 預估全日量（第 6 節、14.4、D63）-------------------------------------------
+
+ESTIMATE = CONFIG.rules.volume_estimate
+E2_HISTORY = make_bars([100.0] * 41)                     # 盤整（每天都觸碰 MA5），昨量 1,000 張
+
+
+def e2_scan(tmp_path: Path, volume: int, *, now: datetime | None = None, estimate=ESTIMATE):
+    """今日開 100、現價 103（長紅 3%、過 40 日高 100）；只差爆量。"""
+    today = E2_HISTORY.index[-1] + timedelta(days=3)
+    with SqlitePriceStore(tmp_path / "e2.db") as store:
+        store.upsert_bars(daily_bars("1111", E2_HISTORY))
+        source = FakeQuotes([replace(quote("1111", day=today, last=103.0), volume=volume)])
+        report = intraday_scan([stock("1111")], source=source, store=store, engine=ENGINE,
+                               trend_config=CONFIG.rules.trend, settings=MIS, sleep=FakeSleep(), volume_estimate=estimate,
+                               now=now or datetime.combine(today, NOW.time()))
+    return {signal.rule_id: signal.detail for hit in report.hits for signal in hit.signals}
+
+
+def test_volume_spike_uses_estimated_full_day_volume(tmp_path: Path) -> None:
+    # 只有一檔：排名 1 → 成交值最大的一組（86.4%）。1,200 ÷ 0.864 = 1,389 ≥ 1,300；直接比較 1,200 < 1,300
+    detail = e2_scan(tmp_path, 1200)["range_breakout_volume"]
+
+    assert detail == "實體 3.0%，量比 1.39x（預估全日），突破 40 日高 100"
+    assert "range_breakout_volume" not in e2_scan(tmp_path, 1200, estimate=None)
+    assert "range_breakout_volume" not in e2_scan(tmp_path, 1123)          # 1,123 < 1,300 × 0.864 = 1,123.2
+
+
+def test_volume_is_not_estimated_far_from_the_configured_time(tmp_path: Path, caplog) -> None:
+    today = E2_HISTORY.index[-1] + timedelta(days=3)
+    with caplog.at_level(logging.INFO, logger="screener.jobs.intraday_scan"):
+        signals = e2_scan(tmp_path, 1200, now=datetime.combine(today, datetime.min.time()).replace(hour=13, minute=25))
+
+    assert "range_breakout_volume" not in signals
+    assert "掃描時間 13:25 離 13:10 超過 10 分鐘：爆量直接用累積量，不預估全日量" in caplog.text
+    assert e2_scan(tmp_path, 1300, now=datetime.combine(today, datetime.min.time()).replace(hour=13, minute=25))[
+        "range_breakout_volume"] == "實體 3.0%，量比 1.30x，突破 40 日高 100"
+
+
+def test_estimate_ratio_follows_turnover_groups(history_store: SqlitePriceStore, caplog) -> None:
+    # 兩檔的成交值相同：排名都是 0.75 → 第 3 組（86.4%），和研究的分組相同
+    stocks = [stock("1111"), stock("2222"), stock("3333")]                 # 3333 沒有日 K：不分組
+    source = FakeQuotes([quote("1111"), quote("2222"), quote("3333")])
+    with caplog.at_level(logging.INFO, logger="screener.jobs.intraday_scan"):
+        report = intraday_scan(stocks, source=source, store=history_store, engine=ENGINE,
+                               trend_config=CONFIG.rules.trend, settings=MIS, now=NOW, sleep=FakeSleep(),
+                               volume_estimate=ESTIMATE)
+
+    assert {hit.ctx.info.code: hit.ctx.volume_estimate_ratio for hit in report.hits} == {"1111": 0.864, "2222": 0.864}
+    assert "預估全日量：2 檔依前 20 日平均成交值分 3 組，比例 88.6%／87.6%／86.4%（1 檔日 K 不足，直接用累積量）" in caplog.text
+
+
+def test_replay_does_not_estimate(store: SqlitePriceStore) -> None:
+    report = replay_scan([stock("1111")], store=store, engine=ENGINE, trend_config=CONFIG.rules.trend,
+                         day=store.get_bars("1111")[-1].date)
+
+    assert all(hit.ctx.volume_estimate_ratio is None for hit in report.hits)
+
+
 def test_non_trading_day_returns_none_without_requerying(history_store: SqlitePriceStore) -> None:
     # 非交易日 MIS 回傳最後一個交易日的資料
     source = FakeQuotes([quote("1111", day=LAST_TRADING_DAY, last=None)])

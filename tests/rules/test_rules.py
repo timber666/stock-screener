@@ -1,5 +1,7 @@
 """前置條件與觸發規則 E1–E5（PROJECT_PLAN.md 5.2、5.3）。"""
 
+from dataclasses import replace
+
 import pytest
 
 from conftest import make_bars, make_context, set_bar
@@ -175,6 +177,17 @@ def test_e2_shows_volume_ratio_to_two_decimals() -> None:
     signal = rule.evaluate(e2_context(volume=1462))
 
     assert signal is not None and "量比 1.46x" in signal.detail
+
+
+def test_e2_marks_estimated_full_day_volume() -> None:
+    # 盤中預估全日量（D63）：累積量 1,200 ÷ 0.8 = 1,500 → 量比 1.50x（預估全日）；不預估時 1.20x 不到 1.5 倍
+    ctx = e2_context(volume=1200)
+    estimated = make_context(ctx.bars, trend=Trend.RANGE)
+    estimated = replace(estimated, volume_estimate_ratio=0.8)
+
+    assert E2.evaluate(ctx) is None
+    signal = E2.evaluate(estimated)
+    assert signal is not None and signal.detail == "實體 3.0%，量比 1.50x（預估全日），突破 40 日高 100"
 
 
 def test_e2_rounds_half_up() -> None:

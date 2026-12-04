@@ -1,5 +1,5 @@
 import copy
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +58,9 @@ def test_repo_config_loads() -> None:
     ]
     assert [r.id for r in config.rules.entry_rules] == ["bull_ma5_entry"]
     assert [r.id for r in config.rules.exit_rules] == ["below_ma_exit", "max_hold_exit"]
+    estimate = config.rules.volume_estimate                                       # D63
+    assert (estimate.at, estimate.max_gap_minutes, estimate.turnover_days) == (time(13, 10), 10, 20)
+    assert estimate.ratios_pct == (88.6, 87.6, 86.4)
     assert config.watchlist.stocks
 
 
@@ -415,6 +418,50 @@ def test_rules_fingerprint_ignores_exit_rules(config_dir: Path) -> None:
 
     edit_yaml(path, lambda d: d.update(exit_rules=[]))
     assert rules_fingerprint(load_rules(path)) == original
+
+
+def test_rules_fingerprint_counts_volume_estimate_only_when_present(config_dir: Path) -> None:
+    # 預估全日量改變盤中的爆量，列入指紋（D63）；省略時指紋和加入之前相同
+    path = config_dir / "rules.yaml"
+    with_estimate = rules_fingerprint(load_rules(path))
+
+    edit_yaml(path, lambda d: d["volume_estimate"].update(ratios_pct=[90.0, 88.0, 86.0]))
+    changed = rules_fingerprint(load_rules(path))
+    edit_yaml(path, lambda d: d.pop("volume_estimate"))
+    without = load_rules(path)
+
+    assert len({with_estimate, changed, rules_fingerprint(without)}) == 3
+    assert without.volume_estimate is None
+    rules = RulesConfig(trend=TrendConfig(pivot_ma=5, lookback_days=120, bull_break_to_range=True,
+                                          bear_break_to_range=True),
+                        filters=(), trigger_rules=(RuleConfig(id="a", enabled=True, params={"x": 1}),), exit_rules=())
+    assert rules_fingerprint(rules) == "3f2828187c1e"                 # 和加入 volume_estimate 之前的程式相同
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda d: d["volume_estimate"].update(at="1:10pm"), "volume_estimate > at：時間格式"),
+        (lambda d: d["volume_estimate"].update(at="13:45"), "09:00～13:30"),
+        (lambda d: d["volume_estimate"].update(at="13:10:00"), "時間格式應為 HH:MM"),
+        (lambda d: d["volume_estimate"].update(ratios_pct=[]), "ratios_pct：至少一個"),
+        (lambda d: d["volume_estimate"].update(ratios_pct=[88.6, 0]), "ratios_pct"),
+        (lambda d: d["volume_estimate"].update(ratios_pct=[101]), "不超過 100"),
+        (lambda d: d["volume_estimate"].update(ratios_pct=[True]), "ratios_pct"),
+        (lambda d: d["volume_estimate"].update(turnover_days=0), "turnover_days：必須大於 0"),
+        (lambda d: d["volume_estimate"].update(max_gap_minutes=-1), "max_gap_minutes：不可小於 0"),
+        (lambda d: d["volume_estimate"].pop("at"), "缺少必要欄位 `at`"),
+        (lambda d: d["volume_estimate"].update(groups=3), "未知的欄位 `groups`"),
+        (lambda d: d.update(volume_estimate=[88.6]), "volume_estimate：應為"),
+    ],
+    ids=["format", "after-close", "seconds", "empty", "zero", "over-100", "bool", "days", "gap", "missing", "unknown",
+         "not-a-mapping"],
+)
+def test_invalid_volume_estimate_is_rejected(config_dir: Path, edit, message: str) -> None:
+    edit_yaml(config_dir / "rules.yaml", edit)
+
+    with pytest.raises(ConfigError, match=message):
+        load_rules(config_dir / "rules.yaml")
 
 
 def test_old_layout_with_triggers_under_entry_rules_is_rejected(config_dir: Path) -> None:

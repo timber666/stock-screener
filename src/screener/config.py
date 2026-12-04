@@ -12,7 +12,7 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 from typing import Any
 
@@ -112,12 +112,23 @@ class RuleConfig:
 
 
 @dataclass(frozen=True)
+class VolumeEstimateConfig:
+    """盤中預估全日量（PROJECT_PLAN.md 第 6 節、14.4、D63）：累積量 ÷ at 的比例，比例依成交值分組。"""
+
+    at: time                        # 比例對應的時間
+    max_gap_minutes: int            # 掃描時間離 at 超過幾分鐘就不預估
+    turnover_days: int              # 分組用的平均成交值（收盤 × 量）天數，不含今天
+    ratios_pct: tuple[float, ...]   # at 的累積量占全天量的比例（%），成交值由小到大
+
+
+@dataclass(frozen=True)
 class RulesConfig:
     trend: TrendConfig
     filters: tuple[RuleConfig, ...]
     trigger_rules: tuple[RuleConfig, ...]
     exit_rules: tuple[RuleConfig, ...]
     entry_rules: tuple[RuleConfig, ...] = ()
+    volume_estimate: VolumeEstimateConfig | None = None     # 省略時盤中不預估（D63）
 
 
 @dataclass(frozen=True)
@@ -316,11 +327,14 @@ def rules_fingerprint(rules: RulesConfig) -> str:
     訊號紀錄保存推播時的指紋，成績單以它判斷收盤重算時的規則是否與推播時相同（RESEARCH_PLAN.md 4.1）。
     雜湊的內容沿用改名前的欄位名稱 entry_rules（D49）：名稱改動不算規則變更，已記錄的推播不會被誤判。
     進場規則（5.5）只影響推播標示，出場規則（5.4）只用於交易回測，兩者都不影響訊號，不列入雜湊（D54、D56）。
+    盤中預估全日量（D63）會改變盤中的爆量，列入雜湊；省略時不列入，指紋和加入之前相同。
     """
     content = asdict(rules)
     content["entry_rules"] = content.pop("trigger_rules")      # 觸發規則覆蓋真正的進場規則，後者不列入雜湊
     content["exit_rules"] = []                                  # 加入出場規則之前的指紋是以空陣列計算
-    encoded = json.dumps(content, sort_keys=True, ensure_ascii=False)
+    if content["volume_estimate"] is None:
+        del content["volume_estimate"]
+    encoded = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:12]
 
 
@@ -411,7 +425,7 @@ def load_rules(path: Path) -> RulesConfig:
     """rules.yaml 格式的規則檔；回測可另外指定一份（D35）。"""
     data = _read_yaml(path)
     where = path.name
-    check_keys(data, {"trend", "filters", "trigger_rules", "entry_rules", "exit_rules"}, where)
+    check_keys(data, {"trend", "volume_estimate", "filters", "trigger_rules", "entry_rules", "exit_rules"}, where)
 
     trend_where = f"{where} > trend"
     trend_data = get_field(data, "trend", dict, where)
@@ -435,7 +449,36 @@ def load_rules(path: Path) -> RulesConfig:
         trigger_rules=_parse_rule_list(data, "trigger_rules", where),
         exit_rules=_parse_rule_list(data, "exit_rules", where),
         entry_rules=_parse_rule_list(data, "entry_rules", where),
+        volume_estimate=_parse_volume_estimate(data, where),
     )
+
+
+def _parse_volume_estimate(data: Mapping[str, Any], where: str) -> VolumeEstimateConfig | None:
+    """rules.yaml 的 volume_estimate（D63）；省略時回傳 None。"""
+    if "volume_estimate" not in data:
+        return None
+    section = get_field(data, "volume_estimate", dict, where)
+    where = f"{where} > volume_estimate"
+    check_keys(section, {"at", "max_gap_minutes", "turnover_days", "ratios_pct"}, where)
+    text = get_field(section, "at", str, where)
+    try:
+        at = time.fromisoformat(text)
+    except ValueError:
+        at = None
+    require(at is not None and len(text) == 5 and time(9, 0) <= at <= time(13, 30),
+            f"{where} > at：時間格式應為 HH:MM、在 09:00～13:30 之間，實際為 {text!r}")
+    ratios = get_field(section, "ratios_pct", list, where)
+    require(bool(ratios) and all(_is_type(r, float) and 0 < r <= 100 for r in ratios),
+            f"{where} > ratios_pct：至少一個，每個都要大於 0、不超過 100，實際為 {ratios!r}")
+    config = VolumeEstimateConfig(
+        at=at,
+        max_gap_minutes=get_field(section, "max_gap_minutes", int, where),
+        turnover_days=get_field(section, "turnover_days", int, where),
+        ratios_pct=tuple(float(r) for r in ratios),
+    )
+    require(config.max_gap_minutes >= 0, f"{where} > max_gap_minutes：不可小於 0")
+    require(config.turnover_days > 0, f"{where} > turnover_days：必須大於 0")
+    return config
 
 
 def _parse_rule_list(data: Mapping[str, Any], key: str, where: str) -> tuple[RuleConfig, ...]:

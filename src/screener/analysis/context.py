@@ -32,8 +32,12 @@ def build_context(
     config: TrendConfig,
     *,
     is_tentative: bool,
+    volume_estimate_ratio: float | None = None,
 ) -> StockContext:
-    """bars 的最後一列為今日。轉折點與趨勢都納入今日（盤中為暫定 K 棒，等於假設現價就是收盤價）。"""
+    """bars 的最後一列為今日。轉折點與趨勢都納入今日（盤中為暫定 K 棒，等於假設現價就是收盤價）。
+
+    volume_estimate_ratio：盤中預估全日量的比例（D63），爆量以今日量 ÷ 比例判斷；None 時直接用今日量。
+    """
     if bars.empty:
         raise ValueError(f"{info.code} 沒有任何 K 棒")
     if not (bars.index.is_unique and bars.index.is_monotonic_increasing):
@@ -49,4 +53,5 @@ def build_context(
         is_tentative=is_tentative,
         pivots=pivots,
         trend=classify_trend(pivots, closes, config),
+        volume_estimate_ratio=volume_estimate_ratio,
     )

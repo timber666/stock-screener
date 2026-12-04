@@ -44,18 +44,28 @@ def is_long_black(ctx: StockContext, min_body_pct: float) -> bool:
     return is_black(ctx) and bool(body >= normalize(min_body_pct * ctx.yesterday["close"]))
 
 
+def is_volume_estimated(ctx: StockContext) -> bool:
+    """今日量是否以預估全日量判斷（盤中，D63）。"""
+    return ctx.volume_estimate_ratio is not None
+
+
 def volume_ratio(ctx: StockContext) -> float | None:
-    """今日量 / 昨日量。"""
+    """今日量 / 昨日量；盤中預估時今日量為預估全日量 = 累積量 ÷ 比例（D63）。"""
     if ctx.yesterday is None or ctx.yesterday["volume"] <= 0:
         return None
-    return float(ctx.today["volume"] / ctx.yesterday["volume"])
+    ratio = float(ctx.today["volume"] / ctx.yesterday["volume"])
+    return ratio / ctx.volume_estimate_ratio if is_volume_estimated(ctx) else ratio
 
 
 def is_volume_spike(ctx: StockContext, ratio: float) -> bool:
-    """爆量：今日成交量 ≥ 昨日成交量 × ratio。昨日成交量為 0 時算不出量比，視為不成立（D23、D39）。"""
+    """爆量：今日成交量 ≥ 昨日成交量 × ratio。昨日成交量為 0 時算不出量比，視為不成立（D23、D39）。
+
+    盤中預估時今日量為預估全日量（D63），以乘法比較：累積量 ≥ 昨日量 × ratio × 比例。
+    """
     if ctx.yesterday is None or ctx.yesterday["volume"] <= 0:
         return False
-    return bool(ctx.today["volume"] >= normalize(ctx.yesterday["volume"] * ratio))
+    scale = ctx.volume_estimate_ratio if is_volume_estimated(ctx) else 1.0
+    return bool(ctx.today["volume"] >= normalize(ctx.yesterday["volume"] * ratio * scale))
 
 
 def crosses_above_ma(ctx: StockContext, n: int) -> bool:

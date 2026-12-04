@@ -1,5 +1,7 @@
 """名詞定義（PROJECT_PLAN.md 第 3 節）。"""
 
+from dataclasses import replace
+
 import pytest
 
 from conftest import make_bars, make_context, set_bar
@@ -120,6 +122,21 @@ def test_volume_spike(prev_volume: int, volume: int, ratio: float, expected: boo
 
 def test_volume_ratio() -> None:
     assert volume_ratio(two_days(10.0, 10.0, 10.0, prev_volume=1000, volume=1800)) == 1.8
+
+
+@pytest.mark.parametrize(("volume", "expected"), [(1151, False), (1152, True)])
+def test_volume_spike_with_estimated_full_day_volume(volume: int, expected: bool) -> None:
+    # 盤中預估全日量（D63）：累積量 ÷ 0.886 ≥ 1000 × 1.3，即累積量 ≥ 1151.8
+    ctx = replace(two_days(10.0, 10.0, 10.0, prev_volume=1000, volume=volume), volume_estimate_ratio=0.886)
+
+    assert is_volume_spike(ctx, 1.3) is expected
+    assert volume_ratio(ctx) == pytest.approx(volume / 1000 / 0.886)
+
+
+def test_volume_estimate_ratio_of_one_is_the_same_as_direct() -> None:
+    ctx = replace(two_days(10.0, 10.0, 10.0, prev_volume=100, volume=110), volume_estimate_ratio=1.0)
+
+    assert is_volume_spike(ctx, 1.1)            # 100 × 1.1 × 1.0 仍以 normalize 比較
 
 
 def test_single_bar_has_no_yesterday_comparisons() -> None:

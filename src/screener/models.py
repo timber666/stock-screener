@@ -278,6 +278,7 @@ class StockContext:
     is_tentative: bool
     pivots: list[Pivot]             # 截至今日已確認的轉折點（盤中含暫定 K 棒）
     trend: Trend                    # 已套用 4.2 破位修正
+    volume_estimate_ratio: float | None = None  # 盤中預估全日量的比例（0～1，D63）；None = 今日量直接使用
     _ma_cache: dict[int, pd.Series] = field(default_factory=dict, init=False, repr=False)
 
     @property

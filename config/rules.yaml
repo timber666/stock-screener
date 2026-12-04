@@ -4,6 +4,12 @@ trend:
   bull_break_to_range: true    # 多頭跌破前底 → 盤整
   bear_break_to_range: true    # 空頭突破前頭 → 盤整
 
+volume_estimate:               # 盤中預估全日量（PROJECT_PLAN.md 第 6 節、14.4、D63）：只用於 13:10 的爆量；回放與回測不使用
+  at: "13:10"                  # 比例對應的時間
+  max_gap_minutes: 10          # 掃描時間離 at 超過幾分鐘就不預估
+  turnover_days: 20            # 分組用的平均成交值（收盤 × 量）天數，不含今天
+  ratios_pct: [88.6, 87.6, 86.4]   # at 的累積量占全天量的比例（%），成交值由小到大分組（RESEARCH_PLAN.md 第 8 節）
+
 # 每條規則屬於多方或空方（由規則本身決定）；前置條件只管同方向的觸發規則
 filters:
   - id: above_ma20             # 多方：現價 > MA20

@@ -10,6 +10,9 @@
 
 標題下方顯示加權、櫃買指數（14.3、D60），同樣只用於顯示：盤中另外查 MIS、接在 index_prices 的日 K 之後，
 回放用 index_prices 當日的收盤 K 棒；拿不到時底部提醒，推播照常。
+
+盤中的爆量以預估全日量判斷（第 6 節、14.4、D63）：累積量 ÷ 比例，比例依前 20 個交易日的平均成交值分組；
+掃描時間離 rules.yaml 的 volume_estimate.at 太遠時不預估。回放用日 K 的全天量，不預估。
 """
 
 import gzip
@@ -27,7 +30,9 @@ from screener.analysis.context import bars_to_frame, build_context
 from screener.analysis.market import limit_prices
 from screener.analysis.market_index import index_state
 from screener.analysis.numeric import normalize
-from screener.config import AppConfig, MarketIndexSettings, MisSettings, TrendConfig, rules_fingerprint
+from screener.analysis.volume_estimate import estimate_ratios, within_window
+from screener.config import (AppConfig, MarketIndexSettings, MisSettings, TrendConfig, VolumeEstimateConfig,
+                             rules_fingerprint)
 from screener.data.base import DataSourceError, IndexQuoteSource, IndexStore, PriceStore, QuoteSource
 from screener.data.factor_snapshot import read_snapshot
 from screener.data.mis import MisClient
@@ -60,7 +65,8 @@ def run(config: AppConfig, *, replay: date | None, notifier: Notifier | None, ou
         else:
             source = MisClient(config.settings.mis)
             report = intraday_scan(stocks, source=source, store=store, engine=engine,
-                                   trend_config=trend_config, settings=config.settings.mis, now=now)
+                                   trend_config=trend_config, settings=config.settings.mis, now=now,
+                                   volume_estimate=config.rules.volume_estimate)
         if report is None:                      # 非交易日：直接結束，不推播
             return
         report = replace(report, market=read_market(config, report, store=store, source=source))
@@ -243,10 +249,12 @@ def intraday_scan(
     settings: MisSettings,
     now: datetime,
     sleep: Callable[[float], None] = time.sleep,
+    volume_estimate: VolumeEstimateConfig | None = None,
 ) -> ScanReport | None:
     """以 MIS 快照合成今日暫定 K 棒，接在資料庫中今天以前的日 K 之後評估每一檔。
 
     MIS 的資料日期都不是今天時判定為非交易日，回傳 None。今日無成交或無報價的股票不評估（8.2）。
+    volume_estimate 為 None 時爆量直接用累積量（D63）。
     """
     today = now.date()
     quotes = _fetch_quotes(source, stocks)
@@ -257,6 +265,8 @@ def intraday_scan(
                     max(quote.date for quote in quotes.values()), today)
         return None
     _retry_missing_prices(stocks, quotes, source=source, settings=settings, today=today, sleep=sleep)
+    histories = {stock.code: [bar for bar in store.get_bars(stock.code) if bar.date < today] for stock in stocks}
+    ratios = _volume_estimate_ratios(histories, volume_estimate, now)
 
     hits: list[Hit] = []
     not_evaluated: list[str] = []
@@ -273,7 +283,7 @@ def intraday_scan(
             not_evaluated.append(stock.code)
             continue
 
-        history = [bar for bar in store.get_bars(stock.code) if bar.date < today]
+        history = histories[stock.code]
         if not _prev_close_matches(quote, history):
             mismatched.append(stock.code)
             logger.warning("%s %s 昨收不一致：MIS 參考價 %s，資料庫 %s", stock.code, stock.name, quote.prev_close,
@@ -287,7 +297,8 @@ def intraday_scan(
             substituted.append(stock.code)
             logger.info("%s %s 沒有成交價，改用%s %s", stock.code, stock.name, substitute.label, bar.close)
 
-        ctx = build_context(stock, bars_to_frame([*history, bar]), trend_config, is_tentative=True)
+        ctx = build_context(stock, bars_to_frame([*history, bar]), trend_config, is_tentative=True,
+                            volume_estimate_ratio=ratios.get(stock.code))
         hits += _evaluate(ctx, engine, change_pct=_change_from_reference(bar.close, quote.prev_close),
                           price_substitute=substitute, reference=quote.prev_close)
 
@@ -300,6 +311,22 @@ def intraday_scan(
                       not_evaluated=tuple(not_evaluated), scan_time=now.strftime("%H:%M"),
                       prev_close_mismatch=tuple(mismatched), substituted=tuple(substituted),
                       quotes=tuple(quotes.values()))
+
+
+def _volume_estimate_ratios(histories: dict[str, list[DailyBar]], config: VolumeEstimateConfig | None,
+                            now: datetime) -> dict[str, float]:
+    """每檔預估全日量的比例（D63）；不預估時回傳空的 dict，爆量直接用累積量。"""
+    if config is None:
+        return {}
+    if not within_window(now, config):
+        logger.info("掃描時間 %s 離 %s 超過 %d 分鐘：爆量直接用累積量，不預估全日量", f"{now:%H:%M}",
+                    f"{config.at:%H:%M}", config.max_gap_minutes)
+        return {}
+    ratios = estimate_ratios(histories, config)
+    logger.info("預估全日量：%d 檔依前 %d 日平均成交值分 %d 組，比例 %s（%d 檔日 K 不足，直接用累積量）", len(ratios),
+                config.turnover_days, len(config.ratios_pct), "／".join(f"{r:g}%" for r in config.ratios_pct),
+                len(histories) - len(ratios))
+    return ratios
 
 
 def _fetch_quotes(source: QuoteSource, stocks: Sequence[StockInfo]) -> dict[str, Quote]:
