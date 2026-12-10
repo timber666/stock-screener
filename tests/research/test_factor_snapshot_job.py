@@ -125,8 +125,9 @@ def test_job_writes_the_snapshot(env) -> None:
     result = read_snapshot(config.settings.factor_snapshot.path, today=SATURDAY, max_age_days=10)
     assert result.status is SnapshotStatus.OK
     assert (result.snapshot.month, result.snapshot.count) == (date(2026, 10, 1), 5)
+    watched = len(config.watchlist.stocks)          # 設定目錄複製自 config/，檔數跟著觀察清單變
     assert out.getvalue().splitlines() == [
-        "因子快照 2026-11-14：2026-10 月營收，5 檔上市櫃普通股（資料到 2026-11-13），觀察清單 3/290 檔有值",
+        f"因子快照 2026-11-14：2026-10 月營收，5 檔上市櫃普通股（資料到 2026-11-13），觀察清單 3/{watched} 檔有值",
         f"已寫入 {config.settings.factor_snapshot.path}",
     ]
 

@@ -1,8 +1,8 @@
 # 觀察清單（唯一來源）。market: tse = 上市, otc = 上櫃
 # 格式：code 必須加引號；industry 寫「族群/子分類」，族群未列子分類時只寫族群
 # 分類：industry 為公司「做什麼」，依主要營收決定（同類產品合併計算）；因題材列入的公司也歸回實際產業
-# 市場別依證交所 ISIN 代號清單查證；成交量為 2026-10-30 證交所、櫃買中心收盤資料
-# 選股來源與篩選（2026-10-30～31，個別加回或移除見 git 紀錄）：
+# 市場別依證交所 ISIN 代號清單查證；成交量為 2026-10-30（資安、系統整合為 2026-12-10）證交所、櫃買中心收盤資料
+# 選股來源與篩選（2026-10-30～31、2026-12-10，個別加回或移除見 git 紀錄）：
 #   PCB 概念股清單：移除 PCB 相關營收比重過低、成交量 < 1000 張（處置股除外）者
 #   記憶體、被動元件、光通訊（不含下游段）、IC 設計清單：只含上市櫃，移除成交量 < 500 張、
 #   營收與該產業無關，以及與前面清單重複者
@@ -12,6 +12,8 @@
 #   半導體：網路搜尋製造、設備、檢測、封測、材料各子產業個股，標準同上；
 #   成交量 < 500 張但成交金額 ≥ 1 億元（股價高所致）者保留；矽晶圓另立族群
 #   光學、網通：重新分類時由上述清單移入
+#   資安概念股清單（2026-12-10）：只含上市櫃，移除成交量 < 500 張（成交金額 ≥ 1 億元者保留）
+#   與營收和資安無關者；清單中的系統整合、軟體、雲端業者另立系統整合族群，大世科、晉泰由伺服器移入
 
 industries:                  # 族群 → 子分類；順序決定顯示順序（產業鏈依上游到下游）
   PCB: [材料, 玻璃纖維、玻纖布, 設備、耗材, 銅箔基板, PCB製造]
@@ -29,6 +31,8 @@ industries:                  # 族群 → 子分類；順序決定顯示順序�
   機構件: [滑軌, 機殼, 轉軸]
   電源: [電源供應器, 電池]
   連接器: [連接器, 線材]
+  資安: [硬體設備, 產品代理, 軟體, 服務]
+  系統整合: [軟體, 系統整合, 雲端、委外服務]
 
 stocks:
   # ===== PCB =====
@@ -1156,14 +1160,6 @@ stocks:
     name: 豪勉
     market: otc
     industry: 伺服器/系統整合、通路
-  - code: "6221"
-    name: 晉泰
-    market: otc
-    industry: 伺服器/系統整合、通路
-  - code: "8099"
-    name: 大世科
-    market: otc
-    industry: 伺服器/系統整合、通路
 
   # ===== PC及消費電子 =====
   # 品牌
@@ -1321,3 +1317,115 @@ stocks:
     name: 貿聯-KY
     market: tse
     industry: 連接器/線材
+
+  # ===== 資安 =====
+  # 硬體設備
+  - code: "3564"
+    name: 其陽
+    market: otc
+    industry: 資安/硬體設備
+  - code: "6245"
+    name: 立端
+    market: otc
+    industry: 資安/硬體設備
+  - code: "6416"
+    name: 瑞祺電通
+    market: tse
+    industry: 資安/硬體設備
+
+  # 產品代理
+  - code: "3029"
+    name: 零壹
+    market: tse
+    industry: 資安/產品代理
+  - code: "7714"
+    name: 創泓科技
+    market: otc
+    industry: 資安/產品代理
+
+  # 軟體
+  - code: "6590"
+    name: 普鴻
+    market: otc
+    industry: 資安/軟體
+  - code: "6865"
+    name: 偉康科技
+    market: otc
+    industry: 資安/軟體
+  - code: "8272"
+    name: 全景軟體
+    market: otc
+    industry: 資安/軟體
+
+  # 服務
+  - code: "6690"
+    name: 安碁資訊
+    market: otc
+    industry: 資安/服務
+  - code: "7765"
+    name: 中華資安
+    market: tse
+    industry: 資安/服務
+
+  # ===== 系統整合 =====
+  # 軟體
+  - code: "2471"
+    name: 資通
+    market: tse
+    industry: 系統整合/軟體
+  - code: "6752"
+    name: 叡揚
+    market: otc
+    industry: 系統整合/軟體
+
+  # 系統整合
+  - code: "2453"
+    name: 凌群
+    market: tse
+    industry: 系統整合/系統整合
+  - code: "2468"
+    name: 華經
+    market: tse
+    industry: 系統整合/系統整合
+  - code: "2480"
+    name: 敦陽科
+    market: tse
+    industry: 系統整合/系統整合
+  - code: "6112"
+    name: 邁達特
+    market: tse
+    industry: 系統整合/系統整合
+  - code: "6148"
+    name: 驊宏資
+    market: otc
+    industry: 系統整合/系統整合
+  - code: "6163"
+    name: 華電網
+    market: otc
+    industry: 系統整合/系統整合
+  - code: "6221"
+    name: 晉泰
+    market: otc
+    industry: 系統整合/系統整合
+  - code: "6614"
+    name: 資拓宏宇
+    market: tse
+    industry: 系統整合/系統整合
+  - code: "8099"
+    name: 大世科
+    market: otc
+    industry: 系統整合/系統整合
+
+  # 雲端、委外服務
+  - code: "6689"
+    name: 伊雲谷
+    market: tse
+    industry: 系統整合/雲端、委外服務
+  - code: "6697"
+    name: 東捷資訊
+    market: otc
+    industry: 系統整合/雲端、委外服務
+  - code: "6811"
+    name: 宏碁資訊
+    market: otc
+    industry: 系統整合/雲端、委外服務
